@@ -84,6 +84,10 @@ Section 2 also shows how code got into a **running** game: a Java agent attached
 - Section 2 also shows who started the game: cheat loaders start Minecraft themselves instead of the launcher.
 - Section 3 also checks autostart entries and scheduled tasks.
 - A disabled SysMain alone is only a WARNING: many “PC tweak” guides switch it off.
+- **Faked file times (timestomp):** every file inside a jar carries the time the jar was built. A jar whose own file times are older than that (by more than 2 days) was made to look old – nobody can download a file before it exists. File times in the future are flagged too.
+- **Clock changed by hand:** Windows logs every clock change with the program that did it. Changes by anything other than the Windows time service in the last 30 days are shown (10+ minutes: FLAGGED) – setting the clock back makes new cheat files look old.
+- **Windows 11 launch list** (`C:\Windows\appcompat\pca\PcaAppLaunchDic.txt`, no admin needed): every program started from Explorer with its time. Cheat / tool names and programs that were started and are gone now are shown; a missing, emptied or cut-off list is a WARNING (known bypass).
+- **Linked folders:** a `mods` / `versions` folder (or a folder above it) that is a junction / symlink to another place, and jar files that are links or hard links – the real files live somewhere else and can be swapped in a second.
 
 **6 · Timeline**
 - Every finding with a time, sorted oldest first and grouped by day: cheat downloaded / opened / enabled (log lines use their own time), mod file changed, protection switched off, services disabled, files deleted. Optionally with info entries.

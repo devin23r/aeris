@@ -179,6 +179,9 @@ public class JarScanResult {
     public HashSet<string> ClickInvokers = new HashSet<string>();
     public string HookExample;
     public string ClickExample;
+    // newest time stamp of a file inside the jar = when it was built (a jar cannot be downloaded before it was built)
+    public DateTime NewestEntry;
+    public string NewestEntryName;
     // class count per package (first 3 folders): shows whose code is really inside
     public Dictionary<string, int> Packages = new Dictionary<string, int>();
     public string NestedAgent;
@@ -357,8 +360,12 @@ public static class JarScanner {
                 foreach (var e in zip.Entries) if (e.FullName == "net/minecraft/client/main/Main.class") { r.Vanilla = true; break; }
                 var classDirs = new HashSet<string>();
                 var blobCand = new List<ZipArchiveEntry>();
+                var tooNew = DateTime.Now.AddDays(1);
                 foreach (var e in zip.Entries) {
                     string full = e.FullName;
+                    if (depth == 0) {
+                        try { var lw = e.LastWriteTime.DateTime; if (lw > r.NewestEntry && lw < tooNew) { r.NewestEntry = lw; r.NewestEntryName = full; } } catch { }
+                    }
                     int slash = full.LastIndexOf('/');
                     string dir = slash >= 0 ? full.Substring(0, slash) : "";
                     string leaf = full.Substring(slash + 1);
@@ -702,6 +709,22 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null, $Mojang = $null) {
             $score += 30; $reasons.Add('Lunar names every jar it extracts into its dependencies folder "<name>-<hash>.jar"; this one has no hash, so it was put there by hand. Lunar loads it like a mod.')
         }
     }
+
+    # ---- faked file times (timestomp): the files inside a jar carry the time it was built, and nobody can download it before that
+    try {
+        $fi = Get-Item -LiteralPath $Path -Force
+        if ($r.NewestEntry.Year -ge 2000) {
+            $limit = $r.NewestEntry.AddDays(-2)
+            if ($fi.LastWriteTime -lt $limit -or $fi.CreationTime -lt $limit) {
+                $score += $(if ($verified) { 30 } else { 40 })
+                $reasons.Add(('File times were set back (timestomp): the file says changed {0} / created {1}, but the jar was only built on {2} ({3}). A file cannot exist before it was built - someone made it look old.' -f $fi.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), $fi.CreationTime.ToString('yyyy-MM-dd HH:mm'), $r.NewestEntry.ToString('yyyy-MM-dd HH:mm'), $r.NewestEntryName))
+            }
+        }
+        $future = (Get-Date).AddDays(1)
+        if ($fi.LastWriteTime -gt $future -or $fi.CreationTime -gt $future) {
+            $score += 30; $reasons.Add(('File times are in the future (changed {0}, created {1}) - the clock or the time stamps were changed.' -f $fi.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), $fi.CreationTime.ToString('yyyy-MM-dd HH:mm')))
+        }
+    } catch { }
 
     $verdict = if ($score -ge 70) { 'FLAGGED' } elseif ($score -ge 30) { 'SUSPICIOUS' } else { 'CLEAN' }
     if (-not $reasons.Count) { $reasons.Add("No cheat signatures in $($r.Classes) classes.") }
@@ -2178,6 +2201,74 @@ function Test-Bypass {
         $rb = Get-Item -LiteralPath ("$env:SystemDrive\`$Recycle.Bin\$sid") -Force -ErrorAction Stop
         $items = @(Get-ChildItem -LiteralPath $rb.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })
         if (-not $items.Count -and $rb.LastWriteTime -gt $now.AddHours(-3)) { & $add 'WARNING' 'Recycle bin' ('Recycle bin was emptied {0} ({1}).' -f (& $ago $rb.LastWriteTime), $rb.LastWriteTime.ToString($fmt)) }
+    }
+
+    # ---- 13. system clock changed by hand: setting the clock back makes new cheat files look old and confuses every time based check
+    & $try 'Clock changes' {
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; ProviderName = 'Microsoft-Windows-Kernel-General'; Id = 1; StartTime = $now.AddDays(-30) } -ErrorAction SilentlyContinue)
+        $n = 0
+        foreach ($e in $ev) {
+            $d = @{}; foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
+            if ($d.Reason -ne '1') { continue }   # 2 = synced with the hardware clock at start, 3 = time zone
+            $proc = [string]$d.ProcessName
+            if ($proc -match '(?i)\\svchost\.exe$') { continue }   # Windows time service (internet time sync)
+            $diff = try { ([datetime]$d.NewTime - [datetime]$d.OldTime).TotalSeconds } catch { 0 }
+            if ([Math]::Abs($diff) -lt 60) { continue }
+            $n++
+            $lvl = if ([Math]::Abs($diff) -ge 600) { 'FLAGGED' } else { 'WARNING' }
+            $span = if ([Math]::Abs($diff) -ge 86400) { '{0:n1} days' -f ([Math]::Abs($diff) / 86400) } elseif ([Math]::Abs($diff) -ge 3600) { '{0:n1} hours' -f ([Math]::Abs($diff) / 3600) } else { '{0:n0} minutes' -f ([Math]::Abs($diff) / 60) }
+            & $add $lvl 'Clock changes' ('The clock was set {0} by {1} at {2} ({3}): {4} {5}. Cheaters do this so files they create look old, or to break time based checks.' -f $(if ($diff -lt 0) { 'BACK' } else { 'forward' }), $span, $e.TimeCreated.ToString($fmt), (& $ago $e.TimeCreated), ($proc -replace '^\\Device\\HarddiskVolume\d+', ''), "(PID $($d.ProcessID))")
+        }
+        if (-not $n) { & $add 'INFO' 'Clock changes' ('No hand-made clock changes in the last 30 days ({0} time events checked).' -f $ev.Count) }
+    }
+
+    # ---- 14. Windows 11 launch list (PcaAppLaunchDic.txt): every program started from Explorer, with the time - deleting or emptying it is a known bypass
+    & $try 'PCA launch list' {
+        $build = [int](Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion' -ErrorAction SilentlyContinue).CurrentBuildNumber
+        $pf = if ($Script:PcaFile) { $Script:PcaFile } else { Join-Path $env:SystemRoot 'appcompat\pca\PcaAppLaunchDic.txt' }   # (PcaFile: for tests)
+        if ($build -lt 22621) { & $add 'INFO' 'PCA launch list' "Windows build $build has no PCA launch list (Windows 11 22H2+ only)."; return }
+        if (-not (Test-Path -LiteralPath $pf)) { & $add 'WARNING' 'PCA launch list' "$pf is MISSING. Windows 11 keeps it all the time - it was probably deleted to hide started programs."; return }
+        $fi = Get-Item -LiteralPath $pf -Force
+        $rows = @(foreach ($l in [IO.File]::ReadAllLines($pf)) {
+            if ($l -match '^(.+?)\|(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { [pscustomobject]@{ Path = $Matches[1]; When = [datetime]::SpecifyKind([datetime]::ParseExact($Matches[2], 'yyyy-MM-dd HH:mm:ss', $null), 'Utc').ToLocalTime() } }
+        })
+        if (-not $rows.Count) { & $add 'WARNING' 'PCA launch list' ('The Windows 11 launch list is EMPTY (changed {0}) - it was cleared.' -f $fi.LastWriteTime.ToString($fmt)); return }
+        $installed = try { (Get-CimInstance Win32_OperatingSystem).InstallDate } catch { $null }
+        $oldest = ($rows | Sort-Object When | Select-Object -First 1).When
+        if ($installed -and $installed -lt $now.AddDays(-7) -and $oldest -gt $now.AddDays(-2)) {
+            & $add 'WARNING' 'PCA launch list' ('The launch list only goes back to {0}, but Windows was installed {1}: older entries were removed (list cleared / edited).' -f $oldest.ToString($fmt), $installed.ToString('yyyy-MM-dd'))
+        }
+        $gone = 0; $hits = 0
+        foreach ($r in ($rows | Sort-Object When -Descending)) {
+            $hit = Get-ToolLevel ([IO.Path]::GetFileName($r.Path))
+            if ($hit -and $hits -lt 15) { $hits++; & $add $hit[0] 'PCA launch list' ('{0} was started at {1} ({2}) - matches ''{3}''{4}.' -f $r.Path, $r.When.ToString($fmt), (& $ago $r.When), $hit[1], $(if (Test-Path -LiteralPath $r.Path) { '' } else { ', file is GONE now' })); continue }
+            if ($r.When -gt $now.AddDays(-14) -and $gone -lt 15 -and (Test-UserProgramPath $r.Path) -and -not (Test-Path -LiteralPath $r.Path)) {
+                $gone++; & $add (Get-GoneLevel $r.Path) 'PCA launch list' ('{0} was started at {1} ({2}) and the file is GONE now.' -f $r.Path, $r.When.ToString($fmt), (& $ago $r.When))
+            }
+        }
+        & $add 'INFO' 'PCA launch list' ('Read {0} program starts from the Windows 11 launch list (oldest {1}, changed {2}).' -f $rows.Count, $oldest.ToString($fmt), $fi.LastWriteTime.ToString($fmt))
+    }
+
+    # ---- 15. mods folder that is really a link to another place (junction / symlink), or jar files that are links:
+    #          the real files sit somewhere else, can be switched in a second and are not where the screensharer looks
+    & $try 'Linked folders' {
+        $n = 0; $seen = @{}
+        foreach ($fo in @(Find-ModFolders)) {
+            $chain = @(); $p = $fo.Path
+            for ($k = 0; $k -lt 4 -and $p; $k++) { $chain += $p; $p = Split-Path $p }   # the folder and the folders above it
+            foreach ($c in $chain) {
+                if ($seen.ContainsKey($c)) { continue }; $seen[$c] = 1
+                $it = Get-Item -LiteralPath $c -Force -ErrorAction SilentlyContinue
+                if ($it -and ($it.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    $n++; & $add 'FLAGGED' 'Linked folders' ('{0} is a {1} that points to {2}. The files Minecraft loads really live there, outside the normal folder. Scan that folder too.' -f $c, $(if ($it.LinkType) { $it.LinkType } else { 'link' }), $(if ($it.Target) { @($it.Target) -join ', ' } else { '(unknown target)' }))
+                }
+            }
+            foreach ($j in @(Get-ChildItem -LiteralPath $fo.Path -Recurse -Depth 2 -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.jar' })) {
+                if ($j.Attributes -band [IO.FileAttributes]::ReparsePoint) { $n++; & $add 'FLAGGED' 'Linked folders' ('{0} is a {1} to {2} - the real jar lives somewhere else.' -f $j.FullName, $j.LinkType, (@($j.Target) -join ', ')) }
+                elseif ($j.LinkType -eq 'HardLink') { $n++; & $add 'WARNING' 'Linked folders' ('{0} is a hard link: the same file also exists under another name / folder.' -f $j.FullName) }
+            }
+        }
+        if (-not $n) { & $add 'INFO' 'Linked folders' ('No mods / versions folder is a link ({0} folders checked).' -f $seen.Count) }
     }
 
     if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Bypass' 'No signs that traces were switched off, cleared or hidden.' }
