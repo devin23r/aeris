@@ -288,9 +288,9 @@ async function scanMods() {
     if (r.error) { out.innerHTML = '<div class="status" style="color:var(--bad)">' + esc(r.error) + '</div>'; return; }
     state.mods = arr(r.results).sort((a, b) => RANK[b.Verdict] - RANK[a.Verdict] || a.Name.localeCompare(b.Name));
     const c = (v) => state.mods.filter((m) => m.Verdict === v).length;
-    out.innerHTML = '<div class="status">' + state.mods.length + ' jars: <span class="tag FLAGGED">' + c('FLAGGED') + ' flagged</span> · <span class="tag WARNING">' + c('SUSPICIOUS') + ' suspicious</span> · <span class="tag CLEAN">' + c('CLEAN') + ' clean</span> · <span class="tag VERIFIED">' + state.mods.filter((m) => m.Verified).length + ' verified (Modrinth / Mojang)</span></div>' +
+    out.innerHTML = '<div class="status">' + state.mods.length + ' jars: <span class="tag FLAGGED">' + c('FLAGGED') + ' flagged</span> · <span class="tag WARNING">' + c('SUSPICIOUS') + ' suspicious</span> · <span class="tag CLEAN">' + c('CLEAN') + ' clean</span> · <span class="tag VERIFIED">' + state.mods.filter((m) => m.Verified).length + ' verified (Modrinth / Mojang / inside official mod)</span></div>' +
       '<div class="grid" id="modGrid">' + state.mods.map((m) =>
-        '<div class="card ' + m.Verdict + '"><span class="tag">' + m.Verdict + '</span>' + (m.Verified ? '<span class="tag VERIFIED">' + (/official Mojang file/.test(arr(m.Reasons)[0] || '') ? '✓ Mojang' : '✓ Modrinth') + '</span>' : '') + ' <small>score ' + m.Score + '</small><b>' + esc(m.Name) + '</b><small>' + esc(m.Path) + '</small>' +
+        '<div class="card ' + m.Verdict + '"><span class="tag">' + m.Verdict + '</span>' + (m.Verified ? '<span class="tag VERIFIED">' + (/official Mojang file/.test(arr(m.Reasons)[0] || '') ? '✓ Mojang' : /from inside the official/.test(arr(m.Reasons)[0] || '') ? '✓ inside official mod' : '✓ Modrinth') + '</span>' : '') + ' <small>score ' + m.Score + '</small><b>' + esc(m.Name) + '</b><small>' + esc(m.Path) + '</small>' +
         '<ul>' + arr(m.Reasons).map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div>').join('') + '</div>';
     $('modGrid').classList.toggle('only-bad', $('onlyBadMods').checked);
     updateScore();

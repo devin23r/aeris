@@ -170,6 +170,11 @@ public class JarScanResult {
     public int NestedScanned, NestedBroken;
     public List<string> NestedHits = new List<string>();
     public List<string> NestedIds = new List<string>();
+    public List<string> NestedSha1 = new List<string>();
+    public List<string> NestedMods = new List<string>();   // "id|version|sha1" of every nested mod jar
+    public string ModVersion;
+    // class count per package (first 3 folders): shows whose code is really inside
+    public Dictionary<string, int> Packages = new Dictionary<string, int>();
     public string NestedAgent;
 }
 
@@ -296,11 +301,15 @@ public static class JarScanner {
         try {
             var ms = new MemoryStream((int)e.Length);
             using (var s = e.Open()) s.CopyTo(ms);
+            string nsha;
+            using (var sh = System.Security.Cryptography.SHA1.Create())
+                nsha = BitConverter.ToString(sh.ComputeHash(ms.GetBuffer(), 0, (int)ms.Length)).Replace("-", "").ToLowerInvariant();
+            r.NestedSha1.Add(nsha);
             ms.Position = 0;
             var n = new JarScanResult();
             using (var nz = new ZipArchive(ms, ZipArchiveMode.Read)) ScanZip(nz, n, 1, rc, rm, ri, ro, rs, buf);
             r.NestedScanned++;
-            if (n.ModId != null) r.NestedIds.Add(n.ModId);
+            if (n.ModId != null) { r.NestedIds.Add(n.ModId); r.NestedMods.Add(n.ModId + "|" + n.ModVersion + "|" + nsha); }
             string leaf = e.FullName.Substring(e.FullName.LastIndexOf('/') + 1);
             bool hit = n.Clients.Count > 0 || n.Layout != null || n.ModuleClasses.Count > 0 || n.Obf.Count > 0 || n.Homoglyphs >= 3 || n.BlankNames >= 3;
             foreach (var x in n.Clients) r.Clients.Add(x);
@@ -337,8 +346,10 @@ public static class JarScanner {
                             bool toml = full.EndsWith(".toml");
                             var mi = Regex.Match(meta, toml ? "(?m)^\\s*modId\\s*=\\s*\"([^\"]+)\"" : "\"(?:id|modid)\"\\s*:\\s*\"([^\"]+)\"");
                             var mn = Regex.Match(meta, toml ? "(?m)^\\s*displayName\\s*=\\s*\"([^\"]+)\"" : "\"name\"\\s*:\\s*\"([^\"]+)\"");
+                            var mv = Regex.Match(meta, toml ? "(?m)^\\s*version\\s*=\\s*\"([^\"]+)\"" : "\"version\"\\s*:\\s*\"([^\"]+)\"");
                             if (mi.Success) r.ModId = mi.Groups[1].Value;
                             if (mn.Success) r.ModName = mn.Groups[1].Value;
+                            if (mv.Success) r.ModVersion = mv.Groups[1].Value;
                         }
                     }
                     if (full == "META-INF/MANIFEST.MF" && e.Length < 65536) {
@@ -367,6 +378,11 @@ public static class JarScanner {
                     bool isClass = full.EndsWith(".class", StringComparison.OrdinalIgnoreCase);
                     if (isClass) {
                         r.Classes++;
+                        if (depth == 0) {
+                            var segs = full.Split('/');
+                            string pkg = segs.Length <= 1 ? "(root)" : string.Join("/", segs, 0, Math.Min(3, segs.Length - 1));
+                            int pc; r.Packages.TryGetValue(pkg, out pc); r.Packages[pkg] = pc + 1;
+                        }
                         string simple = Path.GetFileNameWithoutExtension(full);
                         int d = simple.IndexOf('$');
                         if (d >= 0) simple = simple.Substring(0, d);
@@ -417,6 +433,33 @@ $Script:KnownMods = @(
     'notenoughanimations', 'skinlayers3d', 'wthit', 'jade', 'mousetweaks', 'inventoryprofilesnext', 'controlling', 'freelook', 'okzoomer', 'ok_zoomer', 'chat_heads', 'nochatreports'
 )
 
+# Fabric API is one jar with ~45 modules inside (fabric-renderer-indigo, fabric-rendering-v1 ...). Their code is always in net/fabricmc/.
+# Grim Client ships as a jar named / registered like such a module (e.g. fabric-renderer-indigo), so a "module" with foreign code is a disguise.
+# (Third-party libraries like fabric-permissions-api-v0 by lucko are NOT on this list on purpose: they are not FabricMC's code.)
+$Script:FabricModules = @(
+    'fabric-api-base', 'fabric-api-lookup-api-v1', 'fabric-biome-api-v1', 'fabric-block-api-v1', 'fabric-block-view-api-v2', 'fabric-blockrenderlayer-v1',
+    'fabric-client-tags-api-v1', 'fabric-client-gametest-api-v1', 'fabric-command-api-v1', 'fabric-command-api-v2', 'fabric-commands-v0', 'fabric-containers-v0',
+    'fabric-content-registries-v0', 'fabric-convention-tags-v1', 'fabric-convention-tags-v2', 'fabric-crash-report-info-v1', 'fabric-data-attachment-api-v1',
+    'fabric-data-generation-api-v1', 'fabric-dimensions-v1', 'fabric-entity-events-v1', 'fabric-events-interaction-v0', 'fabric-events-lifecycle-v0',
+    'fabric-game-rule-api-v1', 'fabric-gametest-api-v1', 'fabric-item-api-v1', 'fabric-item-group-api-v1', 'fabric-key-binding-api-v1', 'fabric-keybindings-v0',
+    'fabric-lifecycle-events-v1', 'fabric-loot-api-v2', 'fabric-loot-api-v3', 'fabric-loot-tables-v1', 'fabric-message-api-v1', 'fabric-mining-level-api-v1',
+    'fabric-model-loading-api-v1', 'fabric-models-v0', 'fabric-networking-api-v1', 'fabric-networking-v0', 'fabric-networking-blockentity-v0',
+    'fabric-object-builder-api-v1', 'fabric-particles-v1', 'fabric-recipe-api-v1', 'fabric-registry-sync-v0', 'fabric-renderer-api-v1', 'fabric-renderer-indigo',
+    'fabric-renderer-registries-v1', 'fabric-rendering-data-attachment-v1', 'fabric-rendering-fluids-v1', 'fabric-rendering-v0', 'fabric-rendering-v1',
+    'fabric-resource-conditions-api-v1', 'fabric-resource-loader-v0', 'fabric-resource-loader-v1', 'fabric-screen-api-v1', 'fabric-screen-handler-api-v1',
+    'fabric-serialization-api-v1', 'fabric-sound-api-v1', 'fabric-tag-api-v1', 'fabric-tag-extensions-v0', 'fabric-textures-v0', 'fabric-tool-attribute-api-v1',
+    'fabric-transfer-api-v1', 'fabric-transitive-access-wideners-v1', 'fabric-object-builders-v0', 'fabric-language-kotlin', 'fabric-api'
+)
+# sha1 -> label of every jar packed inside an official (Modrinth-verified) mod, e.g. the modules inside fabric-api.jar
+$Script:OfficialNested = @{}; $Script:OfficialNestedVer = @{}
+function Add-OfficialNested($Scan, [string]$Label) {
+    foreach ($m in $Scan.NestedMods) {
+        $p = $m.Split('|'); if ($p.Count -lt 3) { continue }
+        $Script:OfficialNested[$p[2]] = @{ Id = $p[0]; Version = $p[1]; From = $Label }
+        $Script:OfficialNestedVer[$p[0] + '|' + $p[1]] = $p[2]
+    }
+}
+
 # Ask Modrinth which of these SHA1 hashes are official mod files. Only the hashes are sent.
 $Script:ModrinthOnline = $null
 function Get-ModrinthInfo([string[]]$Hashes) {
@@ -432,7 +475,9 @@ function Get-ModrinthInfo([string[]]$Hashes) {
         for ($i = 0; $i -lt $ids.Count; $i += 100) {
             $chunk = $ids[$i..([Math]::Min($i + 99, $ids.Count - 1))]
             $q = [Uri]::EscapeDataString((ConvertTo-Json -InputObject @($chunk) -Compress))
-            foreach ($p in @(Invoke-RestMethod -Uri "https://api.modrinth.com/v2/projects?ids=$q" -UserAgent $ua -TimeoutSec 20)) { $titles[$p.id] = $p.title }
+            # (Windows PowerShell returns a JSON array as ONE object: store it first, then foreach walks the items)
+            $projects = Invoke-RestMethod -Uri "https://api.modrinth.com/v2/projects?ids=$q" -UserAgent $ua -TimeoutSec 20
+            foreach ($p in $projects) { $titles[[string]$p.id] = [string]$p.title }
         }
         foreach ($prop in $r.PSObject.Properties) {
             $v = $prop.Value
@@ -551,6 +596,58 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null, $Mojang = $null) {
         }
     }
 
+    # ---- Fabric API modules: Grim Client ships as a jar that looks like the Fabric API module "fabric-renderer-indigo"
+    if (-not $r.Vanilla) {
+        $id = ([string]$r.ModId).ToLowerInvariant()
+        $plain = ($name -replace '(?i)\.disabled$', '').ToLowerInvariant()
+        $nameMod = $Script:FabricModules | Where-Object { $plain -eq "$_.jar" -or ($plain.StartsWith("$_-") -and $plain.Substring($_.Length + 1) -match '^\d') } | Sort-Object Length -Descending | Select-Object -First 1
+        $idMod = if ($id -in $Script:FabricModules) { $id } else { $null }
+        if ($nameMod -and $nameMod -ne $id) {
+            $score += 60
+            if ($id) { $reasons.Add(('File name says it is the Fabric API module "{0}", but the mod inside is "{1}" - a disguise (Grim Client hides as fabric-renderer-indigo).' -f $nameMod, $r.ModId)) }
+            else { $reasons.Add(('File name says it is the Fabric API module "{0}", but it is not a Fabric mod at all (no fabric.mod.json) - a disguise.' -f $nameMod)) }
+        }
+        $claim = if ($idMod) { $idMod } else { $nameMod }
+        $inLunarDeps = $Path -match '(?i)\\\.lunarclient\\.*\\dependencies\\[^\\]+$'
+        if ($claim) {
+            # the real modules only contain FabricMC's own code
+            $foreign = @($r.Packages.Keys | Where-Object { $_ -notmatch '^net/fabricmc(/|$)' } | Sort-Object { -$r.Packages[$_] })
+            $nForeign = [int]($foreign | ForEach-Object { $r.Packages[$_] } | Measure-Object -Sum).Sum
+            if ($nForeign) {
+                $score += 80
+                $reasons.Add(('Says it is the Fabric API module "{0}", but {1} of its {2} classes are NOT Fabric code (in {3}). The real module only has net/fabricmc classes - this is how Grim Client hides (as fabric-renderer-indigo).' -f $claim, $nForeign, $r.Classes, ((@($foreign | Select-Object -First 4)) -join ', ')))
+            }
+            $off = $Script:OfficialNested[[string]$r.Sha1]
+            if ($off) {
+                $verified = $true
+                if ($score -lt 70) { $score = 0 }
+                [void]$reasons.RemoveAll([Predicate[string]] { param($x) $x -like 'Not an official Modrinth file*' })
+                $reasons.Insert(0, ('VERIFIED: byte-for-byte the module {0} {1} from inside the official {2}.' -f $off.Id, $off.Version, $off.From))
+            } elseif ($claim -ne 'fabric-api' -and -not $Mr) {
+                $twin = if ($r.ModVersion) { $Script:OfficialNestedVer[$id + '|' + $r.ModVersion] } else { $null }
+                if ($twin) {
+                    $score += 60; $reasons.Add(('Same module and version ({0} {1}) as the one inside the official Fabric API here, but this file is different - it was changed after release.' -f $r.ModId, $r.ModVersion))
+                } elseif (-not $inLunarDeps) {
+                    $score += 30; $reasons.Add(('Fabric API module "{0}" lies as its own jar in the mods folder. Fabric API brings its modules inside fabric-api.jar, so a loose copy is not needed - Grim Client hides under exactly this kind of name. Check where it came from.' -f $claim))
+                } elseif ($Script:OfficialNested.Count) {
+                    $reasons.Add(('Not the same file as the {0} inside the Fabric API here (other version {1}, maybe bundled by another mod).' -f $claim, $r.ModVersion))
+                }
+            }
+        }
+        # any other library that is byte-for-byte a jar from inside an official mod (Lunar extracts them, e.g. Kotlin for fabric-language-kotlin)
+        $off2 = $Script:OfficialNested[[string]$r.Sha1]
+        if ($off2 -and -not $claim -and -not $verified) {
+            $verified = $true
+            if ($score -lt 70) { $score = 0 }
+            [void]$reasons.RemoveAll([Predicate[string]] { param($x) $x -like 'Not an official Modrinth file*' })
+            $reasons.Insert(0, ('VERIFIED: byte-for-byte the jar {0} {1} from inside the official {2}.' -f $off2.Id, $off2.Version, $off2.From))
+        }
+        # Lunar extracts the jars it needs into ...\dependencies\ and always names them <name>-<hash>.jar
+        if ($inLunarDeps -and $name -notmatch '-[0-9a-f]{14,16}\.jar(\.disabled)?$') {
+            $score += 30; $reasons.Add('Lunar names every jar it extracts into its dependencies folder "<name>-<hash>.jar"; this one has no hash, so it was put there by hand. Lunar loads it like a mod.')
+        }
+    }
+
     $verdict = if ($score -ge 70) { 'FLAGGED' } elseif ($score -ge 30) { 'SUSPICIOUS' } else { 'CLEAN' }
     if (-not $reasons.Count) { $reasons.Add("No cheat signatures in $($r.Classes) classes.") }
     return [pscustomobject]@{ Name = $name; Path = $Path; Verdict = $verdict; Score = $score; Reasons = @($reasons); Verified = $verified; ModId = $r.ModId; Changed = $(try { (Get-Item -LiteralPath $Path -Force).LastWriteTime.ToString('yyyy-MM-dd HH:mm') } catch { '' }) }
@@ -564,6 +661,19 @@ function Get-ModResults([string]$Folder) {
     [JarScanner]::StrongNames = [string[]]$Script:StrongModules
     $scans = [JarScanner]::ScanMany($paths, $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators)
     $mr = Get-ModrinthInfo @($scans | ForEach-Object { $_.Sha1 })
+    # jars inside official mods (the modules inside fabric-api.jar) become official too
+    for ($i = 0; $i -lt $paths.Count; $i++) { $m = $mr[[string]$scans[$i].Sha1]; if ($m -and $scans[$i].NestedMods.Count) { Add-OfficialNested $scans[$i] ('{0} {1} (Modrinth)' -f $m.Title, $m.Version) } }
+    $hasModule = @($scans | Where-Object { ([string]$_.ModId).ToLowerInvariant() -in $Script:FabricModules }).Count
+    if ($hasModule -and -not $Script:OfficialNested.Count) {
+        # only a Lunar "dependencies" folder was picked: the fabric-api jar lies one or two folders higher
+        $up = @((Split-Path $Folder), (Split-Path (Split-Path $Folder))) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        $fa = [string[]]@($up | ForEach-Object { Get-ChildItem -LiteralPath $_ -File -Filter 'fabric-api*.jar' -ErrorAction SilentlyContinue } | ForEach-Object FullName | Select-Object -Unique)
+        if ($fa.Count) {
+            $fs = [JarScanner]::ScanMany($fa, $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators)
+            $fm = Get-ModrinthInfo @($fs | ForEach-Object { $_.Sha1 })
+            foreach ($s in $fs) { $m = $fm[[string]$s.Sha1]; if ($m) { Add-OfficialNested $s ('{0} {1} (Modrinth)' -f $m.Title, $m.Version) } }
+        }
+    }
     for ($i = 0; $i -lt $paths.Count; $i++) {
         $mj = if ($scans[$i].Vanilla) { Get-MojangInfo $paths[$i] } else { $null }
         Test-ModJar $paths[$i] $scans[$i] $mr[[string]$scans[$i].Sha1] $mj
@@ -1885,6 +1995,7 @@ function Test-Bypass {
         }
         # Fabric / Quilt (vanilla launcher, Prism, MultiMC, Modrinth, CurseForge): "Loading 85 mods:" list in every game log
         $fabricRoots = "$env:APPDATA\.minecraft\logs", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs"
+        $looseMods = @{}
         $gameLogs = @(foreach ($r in $fabricRoots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 4 -File -Include *.log, *.log.gz -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since -and $_.Length -lt 40MB } } })
         foreach ($f in $gameLogs) {
             $lines = (& $read $f) -split "`r?`n"
@@ -1892,9 +2003,17 @@ function Test-Bypass {
                 if ($lines[$i] -notmatch 'Loading (\d+) mods:(.*)$') { continue }
                 $nLaunch++
                 if ($Matches[2].Trim()) { foreach ($m in ($Matches[2] -split ',\s*')) { if ($m -match '^([\w.-]+)@') { & $note $Matches[1] $f.LastWriteTime ('loaded by Fabric ({0})' -f $f.Name) } } ; continue }
+                $tree = $false; $top = @()
                 for ($j = $i + 1; $j -lt $lines.Count; $j++) {
-                    if ($lines[$j] -match '^\s+- ([\w.-]+) (\S+)\s*$') { & $note $Matches[1] $f.LastWriteTime ('loaded by Fabric v{0} ({1})' -f $Matches[2], $f.Name) }
-                    elseif ($lines[$j] -notmatch '^\s+(\||\\--)') { break }   # nested mods (|-- / \--) are part of a mod that is still listed above
+                    if ($lines[$j] -match '^\s+- ([\w.-]+) (\S+)\s*$') { & $note $Matches[1] $f.LastWriteTime ('loaded by Fabric v{0} ({1})' -f $Matches[2], $f.Name); $top += , @($Matches[1], $Matches[2]) }
+                    elseif ($lines[$j] -match '^\s+(\||\\--)') { $tree = $true }   # nested mods (|-- / \--) are part of a mod that is still listed above
+                    else { break }
+                }
+                # newer Fabric Loader prints Fabric API's modules nested under fabric-api; one on its own line was loaded from its own jar
+                if ($tree) {
+                    foreach ($t in $top) {
+                        if ($t[0] -in $Script:FabricModules -and $t[0] -notin 'fabric-api', 'fabric-language-kotlin' -and -not $looseMods.ContainsKey($t[0])) { $looseMods[$t[0]] = @{ Ver = $t[1]; When = $f.LastWriteTime; Log = $f.FullName } }
+                    }
                 }
             }
         }
@@ -1907,6 +2026,10 @@ function Test-Bypass {
             $hit = Get-ToolLevel $g.Name
             $lvl = if ($hit -and $hit[0] -eq 'FLAGGED') { 'FLAGGED' } else { 'WARNING' }
             & $add $lvl 'Mod history' ('Mod "{0}" was {1} at {2} ({3}) but is in no mods folder now - deleted or swapped out before the check?' -f $g.Name, $g.How, $g.When.ToString($fmt), (& $ago $g.When))
+        }
+        foreach ($k in $looseMods.Keys) {
+            $l = $looseMods[$k]
+            & $add 'WARNING' 'Mod history' ('Fabric loaded "{0}" v{1} as its own mod at {2} ({3}), not from inside Fabric API. Grim Client hides as the Fabric API module fabric-renderer-indigo - look at that jar (log: {4}).' -f $k, $l.Ver, $l.When.ToString($fmt), (& $ago $l.When), $l.Log)
         }
         & $add 'INFO' 'Mod history' ('Compared {0} game starts from the last 14 days with the {1} mod files that are there now.' -f $nLaunch, $modFiles.Count)
     }
