@@ -1,0 +1,2066 @@
+﻿<#
+  Liquid SS Tool (Minecraft Cheat Scanner) - a screenshare review tool for Minecraft FFA / PvP staff.
+
+  - Mod & version analyzer: every jar is searched for cheat clients, cheat modules,
+    injection code (java agents, attach, Unsafe) and obfuscation.
+  - javaw process checker: start command (-javaagent, -agentpath ...), injected DLLs,
+    optional search of the game memory for client strings.
+  - System check: running autoclickers / injectors / Cheat Engine, suspicious files in
+    Downloads, Desktop and Temp, and (as admin) programs that ran recently (Prefetch).
+
+  It only reads; it never changes or deletes anything. A flag is a hint for a human
+  to look at, not proof - legit mods can contain some of the same words.
+
+  Start:    powershell -ExecutionPolicy Bypass -File .\CheatScanner.ps1
+  Console:  -CliScan <folder>   -CliProcess   -CliPid <id> [-Deep]   -CliSystem
+#>
+param(
+    [string]$CliScan,
+    [switch]$CliProcess,
+    [int]$CliPid,
+    [switch]$Deep,
+    [switch]$CliSystem,
+    [switch]$CliBypass,
+    [switch]$CliInject,
+    [switch]$CliAll,
+    [switch]$NoOpen,
+    [int]$Port = 0
+)
+
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
+
+# =====================================================================
+#  Signatures
+# =====================================================================
+# Hacked clients. A match on one of these is a strong signal.
+$Script:Clients = @(
+    'wurstclient', 'wurst client', 'liquidbounce', 'ccbluex', 'meteorclient', 'meteor-client', 'meteordevelopment',
+    'impactclient', 'impact client', 'sigmaclient', 'sigma client', 'novoline', 'rise client', 'riseclient',
+    'future client', 'futureclient', 'doomsday client', 'aristois', 'inertiaclient', 'kamiblue', 'kami blue',
+    'salhack', '3arthh4ck', 'konasclient', 'rusherhack', 'vape v4', 'vapelite', 'vape lite', 'manthe.vape',
+    'entropy client', 'drip client', 'dripclient', 'augustus client', 'nighthawk client', 'moon client',
+    'flux client', 'fluxclient', 'jigsaw client', 'wolfram client', 'huzuni', 'skillclient', 'koid client',
+    'whiteout client', 'slinky client', 'raven b+', 'ravenb+', 'raven client', 'ravenclient', 'cyemer',
+    # current 1.20 / 1.21 ghost clients (crystal / mace / sword PvP)
+    'prestigeclient', 'prestige client', 'prestige-client', 'pisstige', 'zprestige', 'openprestige', 'fate injector', 'fateinjector',
+    'grimclient', 'grim client', 'grim-client', 'voilclient', 'voil client', 'voil-client', 'voilinstaller',
+    'apexxclient', 'apexx client', 'apexx modding', 'ghostclient.st', 'ghostclient.net', 'scrimclient', 'scrim client',
+    'argon client', 'argonclient', 'dev/lvstrng', 'catlean', 'marlowclient', 'lumina client', 'luminaclient', 'galacticc', 'vincitsdk',
+    # 1.12 - 1.21 utility / anarchy clients (package paths are what ends up inside the jar and in game memory)
+    'net/wurstclient', 'net/ccbluex', 'net/futureclient', 'org/rusherhack', 'me/earth/phobos', 'phobos client', 'phobosclient',
+    'com/lambda/client', 'me/zeroeightsix/kami', 'trollhack', 'troll hack', 'thunderhack', 'bleachhack',
+    'coffeeclient', 'coffee client', 'mioclient', 'mio client', 'aobaclient', 'aoba client', 'shoreline client', 'net/shoreline/client',
+    'fdpclient', 'fdp client', 'liquidsense', 'nursultan', 'expensiveclient', 'expensive client', 'wexside', 'akrien', 'deadcode client',
+    'mincedclient', 'wildclient', 'wild client',
+    # 1.8.9 blatant / ghost clients
+    'exhibition client', 'astolfo client', 'astolfoclient', 'zeroday client', 'tenacity client', 'tenacityclient', 'gothaj',
+    'vestige client', 'vestigeclient', 'tephra client', 'hanabi client', 'opal client', 'opalclient', 'raven bs', 'ravenbs',
+    'raven xd', 'ravenxd', 'ravenb4', 'driplite', 'drip lite', 'hydrogen client', 'augustusclient'
+)
+# Cheat modules. "Strong" words are names only cheats use; "weak" words also appear in normal mods
+# (sodium has "velocity", voice chat has "timer"), so they only count next to strong evidence.
+$Script:StrongModules = @(
+    'killaura', 'kill aura', 'aimassist', 'aim assist', 'aimbot', 'triggerbot', 'trigger bot', 'autoclicker', 'auto clicker',
+    'antiknockback', 'anti knockback', 'legitaura', 'wtap', 'w-tap', 'cheststealer', 'chesstealer', 'autopot', 'autosoup',
+    'bunnyhop', 'bhop', 'noslowdown', 'reachhack', 'reachmodule', 'velocitymodule', 'hitboxmodule', 'flyhack', 'speedhack',
+    'antibot', 'autoblock', 'blockfly', 'bridgeassist', 'playeresp', 'chestesp', 'invmanager', 'inventorywalk', 'fastplace',
+    # crystal / anchor / mace PvP ghost modules (Prestige, Grim, Voil, Apexx, Ghost Client)
+    'autocrystal', 'auto crystal', 'crystalaura', 'crystal aura', 'autohitcrystal', 'autoanchor', 'anchoraura', 'safeanchor',
+    'automace', 'auto mace', 'macedoubletap', 'macedtap', 'breachswap', 'autocart', 'autoxbowcart', 'antimiss', 'hitselect',
+    'smartwtap', 'bowaimbot', 'silentaim', 'silent aim', 'panichide', 'panic hide', 'selfdestruct', 'self destruct',
+    # modes made to get past a server anticheat
+    'grimdisabler', 'grimbypass', 'grimvelocity', 'grimnoslow', 'polarbypass', 'polardisabler', 'vulcanbypass', 'vulcandisabler',
+    'intavebypass', 'verusdisabler', 'watchdogdisabler', 'matrixbypass', 'ncpbypass', 'karhubypass'
+)
+$Script:WeakModules = @(
+    'reach', 'hitbox', 'velocity', 'criticals', 'scaffold', 'xray', 'x-ray', 'tracers', 'nametags', 'freecam', 'flight',
+    'nofall', 'antivoid', 'noslow', 'jesus', 'spider', 'timer', 'blink', 'fasteat', 'autototem', 'autoarmor', 'safewalk', 'eagle',
+    'backtrack', 'blockhit', 'sprintkeep'
+)
+$Script:Modules = $Script:StrongModules + $Script:WeakModules
+# How code gets into the game: agents, attach, raw memory and class tricks.
+$Script:Inject = @(
+    'premain', 'agentmain', 'java/lang/instrument', 'java.lang.instrument', 'instrumentation',
+    'com/sun/tools/attach', 'virtualmachine.attach', 'loadagent', 'sun/misc/unsafe', 'sun.misc.unsafe',
+    'definehiddenclass', 'defineclass', 'redefineclasses', 'retransformclasses', 'classfiletransformer',
+    'jni_onload', 'loadlibrary', 'system.load', 'jnativehook', 'createremotethread', 'writeprocessmemory'
+)
+# Commercial / known obfuscators (only names that do not show up in normal code).
+$Script:Obfuscators = @(
+    'allatori', 'zelix klassmaster', 'zelixkiller', 'branchlock', 'skidfuscator', 'paramorphism', 'binscure',
+    'superblaringstrings', 'scuti obfuscator', 'obfuscated by', 'qprotect', 'smoke obfuscator', 'radon obfuscator', 'caesium obfuscator'
+)
+# Libraries that legitimately ship a java agent (coroutine debugger, bytecode tools).
+$Script:AgentLibs = 'kotlinx|kotlin-|jetbrains|byte-?buddy|mixin|sponge|org_ow2|asm-|jacoco|log4j|netty|guava|mockito|fabric-loader|fabricloader|lunar'
+# Known legit mods. Only used to soften module-word matches, never client or injection matches,
+# because a cheat can simply be renamed to "sodium.jar".
+$Script:Legit = @(
+    'sodium', 'lithium', 'iris', 'optifine', 'fabric-api', 'fabric_api', 'fabricloader', 'forge', 'modmenu',
+    'phosphor', 'starlight', 'ferritecore', 'lazydfu', 'cloth-config', 'architectury', 'journeymap',
+    'xaero', 'roughlyenoughitems', 'jei', 'appleskin', 'entityculling', 'krypton', 'immediatelyfast',
+    'continuity', 'indium', 'cullleaves', 'lambdynamiclights', 'replaymod', 'voicechat', 'badoptimizations'
+)
+# Programs and files that matter in a PvP screenshare.
+$Script:Tools = [ordered]@{
+    'FLAGGED' = @('autoclicker', 'auto clicker', 'auto-clicker', 'opautoclicker', 'gsautoclicker', 'clicker', 'injector', 'dllinjector',
+                  'extremeinjector', 'xenos', 'vape', 'ghostclient', 'ghost client', 'reachmod', 'velocitymod', 'selfdestruct',
+                  'koid', 'drip', 'entropy', 'whiteout', 'slinky', 'ravenb', 'manthe', 'cheat', 'hack', 'bypass')
+    'WARNING' = @('cheatengine', 'cheat engine', 'processhacker', 'process hacker', 'systeminformer', 'autohotkey', 'ahk', 'jattach', 'jcmd.exe', 'recaf', 'bytecodeviewer',
+                  'tinytask', 'jitbit', 'macro', 'macrorecorder', 'pulover', 'x-mouse', 'xmouse', 'bloody', 'razer synapse macro')
+}
+
+# =====================================================================
+#  Mod analysis
+# =====================================================================
+$Latin1 = [System.Text.Encoding]::GetEncoding(28591)
+$TextExt = '\.(class|json|txt|cfg|properties|toml|yml|yaml|mf|mcmeta|js|lang)$'
+
+# One compiled regex per signature list: much faster than searching every word on its own.
+$Script:RxCache = @{}
+function Get-SigRegex([string[]]$Sigs) {
+    $key = $Sigs -join "`n"
+    if (-not $Script:RxCache.ContainsKey($key)) {
+        $alt = ($Sigs | Sort-Object Length -Descending | ForEach-Object { [regex]::Escape($_) }) -join '|'
+        $Script:RxCache[$key] = New-Object regex($alt, ([Text.RegularExpressions.RegexOptions]'IgnoreCase, Compiled, CultureInvariant'))
+    }
+    return $Script:RxCache[$key]
+}
+function Find-Hits([string]$Text, [string[]]$Sigs) {
+    $hits = New-Object System.Collections.Generic.List[string]
+    if (-not $Text) { return , $hits }
+    $seen = @{}
+    foreach ($m in (Get-SigRegex $Sigs).Matches($Text)) {
+        $v = $m.Value.ToLowerInvariant()
+        if (-not $seen[$v]) { $seen[$v] = 1; [void]$hits.Add($v) }
+    }
+    return , $hits
+}
+
+# The jar scan itself runs as compiled C#: tens of thousands of class files per modpack are too slow for a PowerShell loop.
+if (-not ('JarScanner' -as [type])) {
+    Add-Type -ReferencedAssemblies ([IO.Compression.ZipArchive].Assembly.Location), ([IO.Compression.ZipFile].Assembly.Location) -TypeDefinition @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.IO.Compression;
+using System.Text;
+using System.Text.RegularExpressions;
+
+public class JarScanResult {
+    public HashSet<string> Clients = new HashSet<string>();
+    public HashSet<string> Modules = new HashSet<string>();
+    public HashSet<string> Inject = new HashSet<string>();
+    public HashSet<string> Obf = new HashSet<string>();
+    public bool Vanilla;
+    public int Classes, ShortClasses, WeirdNames, NestedJars, ExtraClasses;
+    // class names with Greek / Cyrillic look-alike letters, or names that are empty / invisible (Prestige-style hiding)
+    public int Homoglyphs, BlankNames; public string HomoglyphExample;
+    public string ExtraExample;
+    public List<string> ModuleClasses = new List<string>();
+    public string Layout;
+    public string Error;
+    // loaders like Doomsday: java agent + fake mod files + encrypted class blobs
+    public string AgentClass;
+    public List<string> LoaderFiles = new List<string>();
+    public int Blobs; public long BlobBytes; public string BlobExample;
+    // what the jar says it is, and its fingerprint (checked against Modrinth)
+    public string ModId, ModName, Sha1;
+    // jars inside this jar that were opened, the ones with cheat evidence, and a java agent hidden in one
+    public int NestedScanned, NestedBroken;
+    public List<string> NestedHits = new List<string>();
+    public List<string> NestedIds = new List<string>();
+    public string NestedAgent;
+}
+
+// Aho-Corasick: finds every signature in one pass over the text, no matter how many signatures there are
+// (a regex with hundreds of alternatives tries each one at every position and gets very slow).
+public sealed class SigMatcher {
+    readonly List<int[]> go = new List<int[]>();
+    readonly List<int> fail = new List<int>();
+    readonly List<List<string>> outs = new List<List<string>>();
+    int NewState() { var a = new int[128]; for (int i = 0; i < 128; i++) a[i] = -1; go.Add(a); fail.Add(0); outs.Add(null); return go.Count - 1; }
+    public SigMatcher(string[] sigs) {
+        NewState();
+        foreach (var raw in sigs) {
+            string p = raw.ToLowerInvariant(); if (p.Length == 0) continue;
+            int s = 0; bool ok = true;
+            foreach (char ch in p) { if (ch >= 128) { ok = false; break; } int c = ch; if (go[s][c] < 0) go[s][c] = NewState(); s = go[s][c]; }
+            if (!ok) continue;
+            if (outs[s] == null) outs[s] = new List<string>();
+            outs[s].Add(p);
+        }
+        var q = new Queue<int>();
+        for (int c = 0; c < 128; c++) { int v = go[0][c]; if (v < 0) go[0][c] = 0; else { fail[v] = 0; q.Enqueue(v); } }
+        while (q.Count > 0) {
+            int u = q.Dequeue();
+            for (int c = 0; c < 128; c++) {
+                int v = go[u][c];
+                if (v < 0) { go[u][c] = go[fail[u]][c]; continue; }
+                fail[v] = go[fail[u]][c];
+                var fo = outs[fail[v]];
+                if (fo != null) { if (outs[v] == null) outs[v] = new List<string>(); outs[v].AddRange(fo); }
+                q.Enqueue(v);
+            }
+        }
+        g = go.ToArray(); o = outs.ToArray();
+    }
+    int[][] g; List<string>[] o;
+    public void FindAll(string text, HashSet<string> set) {
+        int s = 0;
+        var gg = g; var oo = o;
+        for (int i = 0; i < text.Length; i++) {
+            int c = text[i];
+            if (c >= 128) { s = 0; continue; }
+            if (c >= 'A' && c <= 'Z') c += 32;
+            s = gg[s][c];
+            var hit = oo[s];
+            if (hit != null) foreach (var p in hit) set.Add(p);
+        }
+    }
+}
+
+public static class JarScanner {
+    // names only cheats use; a class file named like this is shown as evidence
+    public static string[] StrongNames;
+    static readonly Dictionary<string, Regex> cache = new Dictionary<string, Regex>();
+    static readonly Regex TextExt = new Regex(@"\.(class|json|txt|cfg|properties|toml|yml|yaml|mf|mcmeta|js|lang)$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    // package layout used by hacked clients: module/combat/KillAura.class, hacks/movement/Fly.class ...
+    static readonly Regex Layout = new Regex(@"(?:^|/)(?:modules?|hacks?|cheats?|features?)/(?:[^/]+/)?(?:combat|movement|render|player|world|misc|exploit|exploits|ghost|blatant|legit|visual|visuals)/[^/]+\.class$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+    static readonly Regex AllowedInGame = new Regex(@"^(net/optifine/|optifine/|net/fabricmc/|net/minecraftforge/|cpw/mods/|org/spongepowered/|net/neoforged/|org/quiltmc/)", RegexOptions.Compiled);
+    static readonly Regex Weird = new Regex(@"[^\x20-\x7E]|^[Il1]{4,}$|^[Oo0]{4,}$", RegexOptions.Compiled);
+    static readonly Encoding Latin1 = Encoding.GetEncoding(28591);
+    static readonly Regex Homoglyph = new Regex(@"[\u0370-\u03FF\u0400-\u04FF]", RegexOptions.Compiled);
+    static readonly Regex Blank = new Regex(@"^[\s\u00A0\u115F\u1160\u180E\u2000-\u200F\u2028-\u202F\u205F-\u2063\u3000\u3164\uFEFF]*$", RegexOptions.Compiled);
+    // Zelix KlassMaster writes its version ("ZKM21.0.0") into the constant pool
+    static readonly Regex Zkm = new Regex(@"ZKM\d{1,2}\.\d+\.\d+", RegexOptions.Compiled);
+
+    static Regex Build(string[] sigs) {
+        string key = string.Join("\n", sigs);
+        Regex rx;
+        lock (cache) {
+        if (!cache.TryGetValue(key, out rx)) {
+            var parts = new List<string>(sigs);
+            parts.Sort((a, b) => b.Length.CompareTo(a.Length));
+            for (int i = 0; i < parts.Count; i++) parts[i] = Regex.Escape(parts[i]);
+            rx = new Regex(string.Join("|", parts), RegexOptions.IgnoreCase | RegexOptions.Compiled | RegexOptions.CultureInvariant);
+            cache[key] = rx;
+        }
+        }
+        return rx;
+    }
+    static void Add(Regex rx, string text, HashSet<string> set) {
+        foreach (Match m in rx.Matches(text)) set.Add(m.Value.ToLowerInvariant());
+    }
+    static readonly Dictionary<string, SigMatcher> acCache = new Dictionary<string, SigMatcher>();
+    static SigMatcher BuildAc(string[] sigs) {
+        string key = string.Join("\n", sigs);
+        lock (acCache) {
+            SigMatcher m;
+            if (!acCache.TryGetValue(key, out m)) { m = new SigMatcher(sigs); acCache[key] = m; }
+            return m;
+        }
+    }
+    static void Add(SigMatcher m, string text, HashSet<string> set) { m.FindAll(text, set); }
+
+    // Scans many jars at once on all CPU cores.
+    public static JarScanResult[] ScanMany(string[] paths, string[] clients, string[] modules, string[] inject, string[] obf) {
+        BuildAc(clients); BuildAc(modules); BuildAc(inject); BuildAc(obf);   // build the matchers once, before the threads start
+        if (StrongNames != null) Build(StrongNames);
+        var results = new JarScanResult[paths.Length];
+        System.Threading.Tasks.Parallel.For(0, paths.Length, i => { results[i] = Scan(paths[i], clients, modules, inject, obf); });
+        return results;
+    }
+
+    public static JarScanResult Scan(string path, string[] clients, string[] modules, string[] inject, string[] obf) {
+        var r = new JarScanResult();
+        SigMatcher rc = BuildAc(clients), rm = BuildAc(modules), ri = BuildAc(inject), ro = BuildAc(obf);
+        Regex rs = StrongNames != null ? Build(StrongNames) : null;
+        byte[] buf = new byte[81920];
+        try {
+            using (var zip = ZipFile.OpenRead(path)) ScanZip(zip, r, 0, rc, rm, ri, ro, rs, buf);
+        } catch (Exception ex) {
+            r.Error = ex.Message;
+        }
+        try {
+            using (var sha = System.Security.Cryptography.SHA1.Create())
+            using (var fs = File.OpenRead(path))
+                r.Sha1 = BitConverter.ToString(sha.ComputeHash(fs)).Replace("-", "").ToLowerInvariant();
+        } catch { }
+        return r;
+    }
+
+    // Jars inside the jar (Fabric jar-in-jar, META-INF/jars/...) are opened too: a cheat can hide inside a harmless mod.
+    static readonly Regex AgentLib = new Regex(@"(?i)kotlinx|kotlin-|jetbrains|byte-?buddy|mixin|sponge|org_ow2|asm-|jacoco|log4j|netty|guava|mockito|fabric-loader|fabricloader|lunar", RegexOptions.Compiled);
+    static void ScanNested(ZipArchiveEntry e, JarScanResult r, SigMatcher rc, SigMatcher rm, SigMatcher ri, SigMatcher ro, Regex rs, byte[] buf) {
+        try {
+            var ms = new MemoryStream((int)e.Length);
+            using (var s = e.Open()) s.CopyTo(ms);
+            ms.Position = 0;
+            var n = new JarScanResult();
+            using (var nz = new ZipArchive(ms, ZipArchiveMode.Read)) ScanZip(nz, n, 1, rc, rm, ri, ro, rs, buf);
+            r.NestedScanned++;
+            if (n.ModId != null) r.NestedIds.Add(n.ModId);
+            string leaf = e.FullName.Substring(e.FullName.LastIndexOf('/') + 1);
+            bool hit = n.Clients.Count > 0 || n.Layout != null || n.ModuleClasses.Count > 0 || n.Obf.Count > 0 || n.Homoglyphs >= 3 || n.BlankNames >= 3;
+            foreach (var x in n.Clients) r.Clients.Add(x);
+            foreach (var x in n.Obf) r.Obf.Add(x);
+            foreach (var x in n.Modules) r.Modules.Add(x);
+            if (r.Layout == null && n.Layout != null) r.Layout = leaf + "!/" + n.Layout;
+            foreach (var x in n.ModuleClasses) if (r.ModuleClasses.Count < 12) r.ModuleClasses.Add(leaf + "!/" + x);
+            r.Homoglyphs += n.Homoglyphs; r.BlankNames += n.BlankNames;
+            if (r.HomoglyphExample == null && n.HomoglyphExample != null) r.HomoglyphExample = leaf + "!/" + n.HomoglyphExample;
+            if (n.AgentClass != null && !AgentLib.IsMatch(leaf) && r.NestedAgent == null) r.NestedAgent = leaf + " (Premain-Class: " + n.AgentClass + ")";
+            if (hit && r.NestedHits.Count < 5) r.NestedHits.Add(e.FullName);
+        } catch { r.NestedBroken++; }
+    }
+
+    static void ScanZip(ZipArchive zip, JarScanResult r, int depth, SigMatcher rc, SigMatcher rm, SigMatcher ri, SigMatcher ro, Regex rs, byte[] buf) {
+            {
+                // a Minecraft game jar: Mojang's own code is skipped, only code added to it is checked
+                foreach (var e in zip.Entries) if (e.FullName == "net/minecraft/client/main/Main.class") { r.Vanilla = true; break; }
+                var classDirs = new HashSet<string>();
+                var blobCand = new List<ZipArchiveEntry>();
+                foreach (var e in zip.Entries) {
+                    string full = e.FullName;
+                    int slash = full.LastIndexOf('/');
+                    string dir = slash >= 0 ? full.Substring(0, slash) : "";
+                    string leaf = full.Substring(slash + 1);
+                    if (full.EndsWith(".class", StringComparison.OrdinalIgnoreCase)) classDirs.Add(dir);
+                    else if (leaf.Length > 0 && leaf.IndexOf('.') < 0 && e.Length > 8192 && !full.StartsWith("META-INF/") && !full.StartsWith("assets/") && !full.StartsWith("data/")
+                             && !Regex.IsMatch(leaf, "(?i)license|licence|notice|readme|copying|authors|changelog")) blobCand.Add(e);
+                    if (full == "fabric.mod.json" || full == "quilt.mod.json" || full == "mcmod.info" || full == "META-INF/mods.toml" || full == "META-INF/neoforge.mods.toml") {
+                        r.LoaderFiles.Add(full);
+                        if (r.ModId == null && e.Length < 262144) {
+                            string meta;
+                            using (var sr = new StreamReader(e.Open())) meta = sr.ReadToEnd();
+                            bool toml = full.EndsWith(".toml");
+                            var mi = Regex.Match(meta, toml ? "(?m)^\\s*modId\\s*=\\s*\"([^\"]+)\"" : "\"(?:id|modid)\"\\s*:\\s*\"([^\"]+)\"");
+                            var mn = Regex.Match(meta, toml ? "(?m)^\\s*displayName\\s*=\\s*\"([^\"]+)\"" : "\"name\"\\s*:\\s*\"([^\"]+)\"");
+                            if (mi.Success) r.ModId = mi.Groups[1].Value;
+                            if (mn.Success) r.ModName = mn.Groups[1].Value;
+                        }
+                    }
+                    if (full == "META-INF/MANIFEST.MF" && e.Length < 65536) {
+                        using (var sr = new StreamReader(e.Open())) {
+                            var m = Regex.Match(sr.ReadToEnd(), @"(?im)^(?:Premain|Agent|Launcher-Agent)-Class:\s*(\S+)");
+                            if (m.Success) r.AgentClass = m.Groups[1].Value;
+                        }
+                    }
+                }
+                long biggest = 0;
+                foreach (var e in blobCand) {
+                    int slash = e.FullName.LastIndexOf('/');
+                    if (!classDirs.Contains(slash >= 0 ? e.FullName.Substring(0, slash) : "")) continue;
+                    r.Blobs++; r.BlobBytes += e.Length;
+                    if (e.Length > biggest) { biggest = e.Length; r.BlobExample = e.FullName + " " + (e.Length / 1024) + " KB"; }
+                }
+                foreach (var e in zip.Entries) {
+                    string full = e.FullName;
+                    Add(rc, full, r.Clients);
+                    Add(ro, full, r.Obf);
+                    if (r.Layout == null && Layout.IsMatch(full)) r.Layout = full;
+                    if (full.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) {
+                        r.NestedJars++;
+                        if (depth == 0 && e.Length > 0 && e.Length < 64L * 1024 * 1024) ScanNested(e, r, rc, rm, ri, ro, rs, buf);
+                    }
+                    bool isClass = full.EndsWith(".class", StringComparison.OrdinalIgnoreCase);
+                    if (isClass) {
+                        r.Classes++;
+                        string simple = Path.GetFileNameWithoutExtension(full);
+                        int d = simple.IndexOf('$');
+                        if (d >= 0) simple = simple.Substring(0, d);
+                        if (simple.Length <= 2) r.ShortClasses++;
+                        if (Weird.IsMatch(simple)) r.WeirdNames++;
+                        if (Homoglyph.IsMatch(full)) { r.Homoglyphs++; if (r.HomoglyphExample == null) r.HomoglyphExample = full; }
+                        if (Blank.IsMatch(Path.GetFileNameWithoutExtension(full))) r.BlankNames++;
+                        if (rs != null && r.ModuleClasses.Count < 12 && rs.IsMatch(simple)) r.ModuleClasses.Add(full);
+                    }
+                    if (r.Vanilla) {
+                        bool mojang = full.StartsWith("net/minecraft/") || full.StartsWith("com/mojang/") || full.StartsWith("assets/") || full.StartsWith("data/") || full.StartsWith("META-INF/");
+                        bool loader = AllowedInGame.IsMatch(full);
+                        // 1.8.9-style obfuscated game classes sit in the root folder with 1-3 letter names
+                        bool rootObf = isClass && full.IndexOf('/') < 0 && Path.GetFileNameWithoutExtension(full).Split('$')[0].Length <= 3;
+                        if (isClass && !mojang && !loader && !rootObf) { r.ExtraClasses++; if (r.ExtraExample == null) r.ExtraExample = full; }
+                        if (mojang || loader || rootObf) continue;
+                    }
+                    if (!TextExt.IsMatch(full) || e.Length == 0 || e.Length > 4 * 1024 * 1024) continue;
+                    byte[] data;
+                    using (var s = e.Open())
+                    using (var ms = new MemoryStream((int)e.Length)) {
+                        int n;
+                        while ((n = s.Read(buf, 0, buf.Length)) > 0) ms.Write(buf, 0, n);
+                        data = ms.ToArray();
+                    }
+                    string text = Latin1.GetString(data);
+                    Add(rc, text, r.Clients);
+                    Add(ri, text, r.Inject);
+                    Add(ro, text, r.Obf);
+                    if (isClass) {
+                        Add(rm, text, r.Modules);
+                        var z = Zkm.Match(text);
+                        if (z.Success) r.Obf.Add("zelix klassmaster (" + z.Value + ")");
+                    }
+                }
+            }
+    }
+}
+'@
+}
+
+# Popular mods that cheats like to pretend to be. A jar that claims one of these ids but is not the official file is suspicious.
+$Script:KnownMods = @(
+    'sodium', 'sodium-extra', 'iris', 'lithium', 'fabric-api', 'fabricloader', 'modmenu', 'cloth-config', 'cloth_config', 'ferritecore',
+    'entityculling', 'immediatelyfast', 'krypton', 'lambdynamiclights', 'continuity', 'indium', 'appleskin', 'fwm', 'dynamic_fps', 'dynamicfps',
+    'zoomify', 'betterf3', 'modernfix', 'c2me', 'moreculling', 'puzzle', 'yet_another_config_lib_v3', 'yacl', 'voicechat', 'replaymod',
+    'xaerominimap', 'xaeroworldmap', 'journeymap', 'jei', 'rei', 'roughlyenoughitems', 'architectury', 'starlight', 'lazydfu', 'reeses-sodium-options',
+    'notenoughanimations', 'skinlayers3d', 'wthit', 'jade', 'mousetweaks', 'inventoryprofilesnext', 'controlling', 'freelook', 'okzoomer', 'ok_zoomer', 'chat_heads', 'nochatreports'
+)
+
+# Ask Modrinth which of these SHA1 hashes are official mod files. Only the hashes are sent.
+$Script:ModrinthOnline = $null
+function Get-ModrinthInfo([string[]]$Hashes) {
+    $out = @{}
+    $Hashes = @($Hashes | Where-Object { $_ } | Select-Object -Unique)
+    if (-not $Hashes.Count) { return $out }
+    try {
+        $ua = 'liquid-ss-tool/1.0'
+        $body = @{ hashes = $Hashes; algorithm = 'sha1' } | ConvertTo-Json -Compress
+        $r = Invoke-RestMethod -Method Post -Uri 'https://api.modrinth.com/v2/version_files' -Body $body -ContentType 'application/json' -UserAgent $ua -TimeoutSec 20
+        $ids = @($r.PSObject.Properties | ForEach-Object { $_.Value.project_id } | Select-Object -Unique)
+        $titles = @{}
+        for ($i = 0; $i -lt $ids.Count; $i += 100) {
+            $chunk = $ids[$i..([Math]::Min($i + 99, $ids.Count - 1))]
+            $q = [Uri]::EscapeDataString((ConvertTo-Json -InputObject @($chunk) -Compress))
+            foreach ($p in @(Invoke-RestMethod -Uri "https://api.modrinth.com/v2/projects?ids=$q" -UserAgent $ua -TimeoutSec 20)) { $titles[$p.id] = $p.title }
+        }
+        foreach ($prop in $r.PSObject.Properties) {
+            $v = $prop.Value
+            $out[$prop.Name] = @{ Title = $(if ($titles[$v.project_id]) { $titles[$v.project_id] } else { $v.project_id }); Version = $v.version_number }
+        }
+        $Script:ModrinthOnline = $true
+    } catch { $Script:ModrinthOnline = $false }
+    return $out
+}
+
+function Test-ModJar([string]$Path, $Scan, $Mr = $null) {
+    $name = [IO.Path]::GetFileName($Path)
+    $reasons = New-Object System.Collections.Generic.List[string]
+    $r = if ($Scan) { $Scan } else { [JarScanner]::StrongNames = [string[]]$Script:StrongModules; [JarScanner]::Scan($Path, $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators) }
+    if ($r.Error -and -not $r.Classes) {
+        return [pscustomobject]@{ Name = $name; Path = $Path; Verdict = 'SUSPICIOUS'; Score = 30; Reasons = @('Not a readable jar/zip (renamed or corrupted file).') }
+    }
+    $looksLegit = $false
+    foreach ($l in $Script:Legit) { if ($name.IndexOf($l, [StringComparison]::OrdinalIgnoreCase) -ge 0) { $looksLegit = $true } }
+    $shortRatio = if ($r.Classes) { $r.ShortClasses / $r.Classes } else { 0 }
+    $strong = @($r.Modules | Where-Object { $_ -in $Script:StrongModules } | Sort-Object)
+    $weak = @($r.Modules | Where-Object { $_ -in $Script:WeakModules } | Sort-Object)
+
+    $score = 0
+    if ($r.Clients.Count) { $score += 100; $reasons.Add('Known cheat client: ' + (($r.Clients | Sort-Object) -join ', ')) }
+    if ($r.Layout) { $score += 60; $reasons.Add('Cheat client folder layout (module categories like combat / movement): ' + $r.Layout) }
+    $agentHits = @($r.Inject | Where-Object { $_ -in 'premain', 'agentmain', 'com/sun/tools/attach', 'virtualmachine.attach', 'loadagent', 'createremotethread', 'writeprocessmemory' })
+    if ($agentHits.Count) {
+        if ($name -match "(?i)$Script:AgentLibs") { $reasons.Add('Contains a java agent, normal for this library (' + ($agentHits -join ', ') + ').') }
+        else { $score += 40; $reasons.Add('Can inject itself into a running game (java agent / attach): ' + ($agentHits -join ', ')) }
+    }
+    $otherInject = @($r.Inject | Where-Object { $_ -notin $agentHits })
+    if ($otherInject.Count -ge 4 -and -not $r.Vanilla -and ($agentHits.Count -or $strong.Count)) { $score += 10; $reasons.Add('Low-level class / memory tricks: ' + ($otherInject -join ', ')) }
+    if ($r.Obf.Count) { $score += 40; $reasons.Add('Obfuscator markers: ' + (($r.Obf | Sort-Object) -join ', ')) }
+    if ($r.Vanilla) {
+        # Mojang ships the game with short class names, so obfuscation and common words say nothing here.
+        $reasons.Insert(0, ('Minecraft game jar ({0} classes). Mojang''s code is skipped; only code added to it is checked.' -f $r.Classes))
+        if ($r.ExtraClasses) { $score += 70; $reasons.Add(('Game jar was modified: {0} class(es) added outside Minecraft''s own code, e.g. {1}' -f $r.ExtraClasses, $r.ExtraExample)) }
+    } else {
+        if ($r.Classes -ge 30 -and $shortRatio -ge 0.5) { $score += 35; $reasons.Add(('Heavily obfuscated: {0} of {1} classes have 1-2 letter names' -f $r.ShortClasses, $r.Classes)) }
+        elseif ($r.Classes -ge 30 -and $shortRatio -ge 0.25) { $score += 15; $reasons.Add(('Partly obfuscated: {0} of {1} classes have 1-2 letter names' -f $r.ShortClasses, $r.Classes)) }
+        if ($r.WeirdNames -ge 5) { $score += 25; $reasons.Add("$($r.WeirdNames) classes with confusing names (lIlIl / non-ASCII)") }
+        if ($r.Homoglyphs -ge 3) { $score += 50; $reasons.Add(('{0} class names use Greek / Cyrillic letters that look like Latin ones (e.g. {1}) - a trick to hide the real class names, used by ghost clients like Prestige.' -f $r.Homoglyphs, $r.HomoglyphExample)) }
+        if ($r.BlankNames -ge 3) { $score += 50; $reasons.Add(('{0} class files have an empty / invisible name - normal tools cannot show them. Only done to hide code.' -f $r.BlankNames)) }
+        if ($r.ModuleClasses.Count) {
+            # strongest evidence: whole class files named after cheat modules
+            $score += [Math]::Min(80, 30 + $r.ModuleClasses.Count * 10)
+            $shown = @($r.ModuleClasses | Select-Object -First 6)
+            $more = if ($r.ModuleClasses.Count -gt 6) { " (+$($r.ModuleClasses.Count - 6) more)" } else { '' }
+            $reasons.Add(('Class files named after cheat modules ({0}): {1}{2}' -f $r.ModuleClasses.Count, ($shown -join ', '), $more))
+        } elseif ($strong.Count) {
+            $score += [Math]::Min(60, $strong.Count * $(if ($looksLegit) { 6 } else { 15 }))
+            $reasons.Add(('Cheat module names in the code ({0}): {1}' -f $strong.Count, ($strong -join ', ')))
+        }
+        if ($weak.Count -and ($strong.Count -or $r.Layout -or $r.Clients.Count)) {
+            $score += [Math]::Min(15, $weak.Count * 3)
+            $reasons.Add(('Also contains: {0}' -f ($weak -join ', ')))
+        }
+        if ($r.NestedHits.Count) { $score += 20; $reasons.Add(('Cheat code is hidden in a jar INSIDE this jar: {0} - a harmless-looking mod used as a wrapper.' -f ($r.NestedHits -join ', '))) }
+        if ($r.NestedAgent -and $name -notmatch "(?i)$Script:AgentLibs") { $score += 40; $reasons.Add(('A jar inside this mod is a java agent (built to be injected): {0}' -f $r.NestedAgent)) }
+        if ($r.NestedJars -ge 3 -and $r.Classes -lt 20) { $score += 15; $reasons.Add("Mostly a wrapper around $($r.NestedJars) hidden jars") }
+        $isAgentLib = $name -match "(?i)$Script:AgentLibs"
+        if ($r.AgentClass -and $r.LoaderFiles.Count -and -not $isAgentLib) {
+            # a real mod is loaded by Fabric/Forge; a jar that is also a java agent is built to be injected
+            $score += 40; $reasons.Add(('Pretends to be a mod ({0}) but is really a java agent loader (Premain-Class: {1}) - this is how injection clients like Doomsday get into the game.' -f ($r.LoaderFiles -join ', '), $r.AgentClass))
+        }
+        if ($r.LoaderFiles.Count -ge 3 -and $r.Classes -lt 60) { $score += 20; $reasons.Add(('Claims to be a mod for {0} different loaders at once ({1}) with only {2} classes - a disguise.' -f $r.LoaderFiles.Count, ($r.LoaderFiles -join ', '), $r.Classes)) }
+        if ($r.Blobs -and $r.BlobBytes -gt 32KB -and $r.Classes -lt 300) {
+            $score += 35; $reasons.Add(('Encrypted / hidden code: {0} file(s) without extension between the classes ({1} KB, e.g. {2}). The real code is decrypted when the game runs.' -f $r.Blobs, [int]($r.BlobBytes / 1KB), $r.BlobExample))
+        }
+        $base = [IO.Path]::GetFileNameWithoutExtension(($name -replace '\.disabled$', ''))
+        if ($base -match '^[a-z0-9]{8,}$' -and $base -match '\d' -and $base -notmatch '[aeiou]{2}' -and $score -gt 0) { $score += 15; $reasons.Add('Random-looking file name, a common trick to hide a cheat.') }
+    }
+
+    # ---- Modrinth: is this the official file, or a copy that only uses a known name?
+    $verified = $false
+    if (-not $r.Vanilla -and $r.LoaderFiles.Count) {
+        # works offline: famous open-source mods are never obfuscated, so an obfuscated "lithium" / "sodium" is a cheat wearing its name
+        $knownId = ([string]$r.ModId).ToLowerInvariant() -in $Script:KnownMods
+        if ($knownId -and -not $Mr -and ($r.Obf.Count -or $r.Homoglyphs -ge 3 -or $r.BlankNames -ge 3 -or ($r.Classes -ge 30 -and $shortRatio -ge 0.5))) {
+            $score += 50; $reasons.Add(('Says it is the open-source mod "{0}", but its code is obfuscated / hidden. The real {0} is not - this is a cheat using a famous mod''s name.' -f $r.ModId))
+        }
+        $idTxt =if ($r.ModId) { ' (mod id "{0}"{1})' -f $r.ModId, $(if ($r.ModName -and $r.ModName -ne $r.ModId) { ", name `"$($r.ModName)`"" } else { '' }) } else { '' }
+        if ($Mr) {
+            $verified = $true
+            if ($score -lt 70) { $score = 0 }   # an official file only stays flagged with hard cheat evidence
+            $reasons.Insert(0, ('VERIFIED: official Modrinth file of {0} {1}.' -f $Mr.Title, $Mr.Version))
+        } elseif ($Script:ModrinthOnline) {
+            $id = ([string]$r.ModId).ToLowerInvariant()
+            $base = ([IO.Path]::GetFileNameWithoutExtension(($name -replace '\.disabled$', ''))).ToLowerInvariant() -replace '[^a-z0-9]', ''
+            $nameClaim = $Script:KnownMods | Where-Object { $_.Length -ge 4 -and $base.StartsWith(($_ -replace '[^a-z0-9]', '')) -and $id -and -not $id.Replace('_', '-').Contains($_.Replace('_', '-')) -and -not $_.Replace('_', '-').Contains($id.Replace('_', '-')) } | Select-Object -First 1
+            if ($nameClaim) {
+                $score += 50; $reasons.Add(('File name says "{0}" but the mod inside is "{1}" - a disguised jar.' -f $nameClaim, $r.ModId))
+            } elseif ($id -and $id -in $Script:KnownMods) {
+                $score += 40; $reasons.Add(('Says it is a well-known mod{0}, but this exact file is NOT the official one on Modrinth: renamed, modified, or a cheat using its name.' -f $idTxt))
+            } elseif ($name -notmatch '-[0-9a-f]{14,16}\.jar(\.disabled)?$') {   # Lunar's own extracted libraries end in a hash
+                $reasons.Add(('Not an official Modrinth file{0} - could be from CurseForge, a launcher or a private build.' -f $idTxt))
+            }
+        }
+    }
+
+    $verdict = if ($score -ge 70) { 'FLAGGED' } elseif ($score -ge 30) { 'SUSPICIOUS' } else { 'CLEAN' }
+    if (-not $reasons.Count) { $reasons.Add("No cheat signatures in $($r.Classes) classes.") }
+    return [pscustomobject]@{ Name = $name; Path = $Path; Verdict = $verdict; Score = $score; Reasons = @($reasons); Verified = $verified; ModId = $r.ModId; Changed = $(try { (Get-Item -LiteralPath $Path -Force).LastWriteTime.ToString('yyyy-MM-dd HH:mm') } catch { '' }) }
+}
+
+function Get-ModResults([string]$Folder) {
+    $files = Get-ChildItem -LiteralPath $Folder -File -Recurse -ErrorAction SilentlyContinue |
+        Where-Object { $_.Extension -in '.jar', '.zip', '.disabled' -or $_.Name -match '\.jar\.' }
+    $paths = [string[]]@($files | ForEach-Object FullName)
+    if (-not $paths.Count) { return }
+    [JarScanner]::StrongNames = [string[]]$Script:StrongModules
+    $scans = [JarScanner]::ScanMany($paths, $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators)
+    $mr = Get-ModrinthInfo @($scans | ForEach-Object { $_.Sha1 })
+    for ($i = 0; $i -lt $paths.Count; $i++) { Test-ModJar $paths[$i] $scans[$i] $mr[[string]$scans[$i].Sha1] }
+}
+
+# Folders where Minecraft launchers keep mods and installed versions (hacked clients often live in "versions").
+function Find-ModFolders {
+    $roots = @(
+        "$env:APPDATA\.minecraft", "$env:USERPROFILE\.lunarclient", "$env:APPDATA\.feather", "$env:USERPROFILE\curseforge\minecraft\Instances",
+        "$env:APPDATA\ModrinthApp\profiles", "$env:APPDATA\com.modrinth.theseus\profiles", "$env:APPDATA\PrismLauncher\instances",
+        "$env:APPDATA\.tlauncher", "$env:APPDATA\.technic\modpacks", "$env:APPDATA\.minecraft\.labymod", "$env:APPDATA\badlion client",
+        "$env:USERPROFILE\.weave", "$env:APPDATA\MultiMC\instances"
+    )
+    $found = New-Object System.Collections.Generic.List[object]
+    function Walk($dir, $depth) {
+        foreach ($d in (Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue)) {
+            # jarmods patch the game jar, agents / weave mods are injected into Lunar
+            if ($d.Name -in 'mods', 'versions', 'jarmods', 'agents', 'coremods') {
+                $jars = @(Get-ChildItem -LiteralPath $d.FullName -Filter *.jar -File -Recurse -ErrorAction SilentlyContinue).Count
+                if ($jars) { $found.Add([pscustomobject]@{ Path = $d.FullName; Jars = $jars; Kind = $d.Name }) }
+            } elseif ($depth -lt 4 -and $d.Name -notmatch '^(assets|libraries|logs|saves|screenshots|resourcepacks|shaderpacks|cache|natives|runtime|jre|jdk|webcache.*)$') {
+                Walk $d.FullName ($depth + 1)
+            }
+        }
+    }
+    foreach ($r in $roots) { if (Test-Path -LiteralPath $r) { Walk $r 0 } }
+    return @($found | Sort-Object Path -Unique)
+}
+
+# =====================================================================
+#  Process analysis
+# =====================================================================
+if (-not ('CsMem' -as [type])) {
+    Add-Type @'
+using System;
+using System.Runtime.InteropServices;
+public static class CsMem {
+    [StructLayout(LayoutKind.Sequential)]
+    public struct MBI {
+        public IntPtr BaseAddress; public IntPtr AllocationBase; public int AllocationProtect; public int pad1;
+        public long RegionSize; public int State; public int Protect; public int Type; public int pad2;
+    }
+    [DllImport("kernel32.dll", SetLastError = true)] public static extern IntPtr OpenProcess(int access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] public static extern int VirtualQueryEx(IntPtr h, IntPtr addr, out MBI info, int size);
+    [DllImport("kernel32.dll")] public static extern bool ReadProcessMemory(IntPtr h, IntPtr addr, byte[] buf, int size, out int read);
+}
+'@
+}
+
+function Get-JavaProcesses {
+    @(Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'" |
+        ForEach-Object {
+            $c = [string]$_.CommandLine
+            $client = @('lunar', 'badlion', 'feather', 'labymod', 'fabric', 'forge', 'quilt', 'neoforge', 'optifine') | Where-Object { $c -match $_ } | Select-Object -First 3
+            [pscustomobject]@{ Id = $_.ProcessId; Name = $_.Name; CommandLine = $c; Path = $_.ExecutablePath; Client = ($client -join ', ') }
+        })
+}
+
+function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
+    $out = New-Object System.Collections.Generic.List[object]
+    $add = { param($level, $text) $out.Add([pscustomobject]@{ Level = $level; Text = $text }) }
+    $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcId"
+    if (-not $cim) { & $add 'ERROR' "Process $ProcId is gone."; return , $out }
+    $cmd = [string]$cim.CommandLine
+    $javaDir = if ($cim.ExecutablePath) { Split-Path (Split-Path $cim.ExecutablePath) } else { '' }
+
+    # ---- start command: how the game was started
+    & $add 'INFO' ('Executable: ' + $cim.ExecutablePath)
+    # who started the game: normally a launcher; cheat loaders start Minecraft themselves
+    $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($cim.ParentProcessId)"
+    if (-not $parent -or $parent.CreationDate -gt $cim.CreationDate) { & $add 'INFO' 'Started by: the launcher is already closed.' }
+    elseif ($parent.Name -match '(?i)lunar|minecraft|badlion|feather|labymod|prism|multimc|polymc|curseforge|overwolf|modrinth|theseus|tlauncher|technic|atlauncher|gdlauncher|sklauncher|^javaw?\.exe$') { & $add 'INFO' ('Started by: ' + $parent.Name) }
+    else { & $add 'WARNING' ('Minecraft was started by {0} ({1}), not by a launcher. Cheat loaders start the game themselves.' -f $parent.Name, $parent.ExecutablePath) }
+    $agents = @([regex]::Matches($cmd, '-javaagent:("[^"]+"|\S+)') | ForEach-Object { $_.Groups[1].Value.Trim('"') -replace '=.*$', '' })
+    foreach ($a in $agents) {
+        $lvl = if ($a -match '(?i)authlib|log4j|jmx|newrelic|yourkit|jprofiler|essential|lunar|badlion|feather|labymod') { 'WARNING' } else { 'FLAGGED' }
+        if ($a -match '(?i)\\(temp|tmp|downloads|desktop)\\') { $lvl = 'FLAGGED' }
+        & $add $lvl "Java agent loaded at start: $a  (agents can change the game's code while it runs)"
+        if (-not (Test-Path -LiteralPath $a)) { & $add 'FLAGGED' "The agent jar $a was DELETED after the game started (self-destruct)." }
+        elseif ($a -match '(?i)\.jar$') {
+            # open the agent itself: what does it contain, where did it come from?
+            $r = Test-ModJar $a $null
+            if ($r.Verdict -ne 'CLEAN') { & $add 'FLAGGED' ('Agent jar {0} is {1}: {2}' -f [IO.Path]::GetFileName($a), $r.Verdict, (($r.Reasons | Select-Object -First 3) -join ' / ')) }
+            $zone = Get-Content -LiteralPath $a -Stream Zone.Identifier -ErrorAction SilentlyContinue
+            $url = (($zone | Where-Object { $_ -match '^(HostUrl|ReferrerUrl)=https?:' }) -replace '^\w+=', '' -replace '[\x00\s]+$', '') | Select-Object -First 1
+            if ($url) { & $add 'WARNING' ('Agent jar was downloaded from ' + $url.Trim()) }
+        }
+    }
+    if ($cmd -match '-agentlib:jdwp|-Xrunjdwp|-Xdebug') { & $add 'FLAGGED' 'Java debugger interface is open (jdwp): it lets another program change the game while it runs.' }
+    elseif ($cmd -match '-agentlib:|-agentpath:') { & $add 'FLAGGED' 'Native agent loaded at start (-agentlib / -agentpath).' }
+    # classpath: jars the game was started with
+    $cp = [regex]::Match($cmd, '(?i)\s-(?:cp|classpath)\s+("[^"]+"|\S+)')
+    if ($cp.Success) {
+        $gone = 0; $odd = 0
+        foreach ($e in ($cp.Groups[1].Value.Trim('"') -split ';')) {
+            if (-not $e -or $e -match '\*$') { continue }
+            if ($e -match '(?i)\\(temp|tmp|downloads|desktop)\\' -and $odd -lt 5) { $odd++; & $add 'FLAGGED' "Game classpath contains a jar from a temp / download folder: $e" }
+            if (-not (Test-Path -LiteralPath $e) -and $gone -lt 5) { $gone++; & $add 'FLAGGED' "A jar the game was started with is DELETED now (self-destruct?): $e" }
+        }
+    }
+    if ($cmd -match '-Xbootclasspath') { & $add 'WARNING' 'Boot classpath changed (-Xbootclasspath): code loaded before the game.' }
+    if ($cmd -match 'EnableDynamicAgentLoading|-XX:\+StartAttachListener') { & $add 'WARNING' 'Dynamic agent loading / attach listener enabled.' }
+    foreach ($h in (Find-Hits $cmd $Script:Clients)) { & $add 'FLAGGED' "Cheat client in the start command: $h" }
+    foreach ($m in [regex]::Matches($cmd, '(?i)--gameDir\s+("[^"]+"|\S+)')) { & $add 'INFO' ('Game folder: ' + $m.Groups[1].Value.Trim('"')) }
+    foreach ($m in [regex]::Matches($cmd, '(?i)--version\s+("[^"]+"|\S+)')) {
+        $v = $m.Groups[1].Value.Trim('"')
+        $hit = Find-Hits $v $Script:Clients
+        if ($hit.Count) { & $add 'FLAGGED' "Started version is a cheat client: $v" } else { & $add 'INFO' "Version: $v" }
+    }
+    $launcher = @('lunar', 'badlion', 'feather', 'labymod', 'fabric', 'forge', 'quilt', 'neoforge') | Where-Object { $cmd -match $_ } | Select-Object -First 3
+    if ($launcher) { & $add 'INFO' ('Loader / client: ' + ($launcher -join ', ')) }
+
+    # ---- loaded DLLs: injectors show up here
+    try {
+        $mods = (Get-Process -Id $ProcId).Modules
+        & $add 'INFO' ("{0} DLLs loaded in the process." -f $mods.Count)
+        # Java's own DLLs that show how code got in while the game runs
+        $jdll = @($mods | ForEach-Object { [IO.Path]::GetFileName([string]$_.FileName).ToLowerInvariant() })
+        if ('instrument.dll' -in $jdll) {
+            if ($agents.Count) { & $add 'INFO' 'instrument.dll loaded (belongs to the -javaagent above).' }
+            else { & $add 'FLAGGED' 'A Java agent was ATTACHED while the game was running (instrument.dll is loaded but the game was started without -javaagent). This is how injection clients get in.' }
+        }
+        if ('jdwp.dll' -in $jdll) { & $add 'FLAGGED' 'Java debugger (jdwp.dll) is loaded in the game: another program can change its code.' }
+        if ('attach.dll' -in $jdll) { & $add 'WARNING' 'attach.dll is loaded: the game itself used the Java attach API (used to inject agents into Java programs).' }
+        foreach ($m in $mods) {
+            $p = $m.FileName
+            if (-not $p) { continue }
+            $file = [IO.Path]::GetFileName($p)
+            $inWin = $p.StartsWith($env:WINDIR, [StringComparison]::OrdinalIgnoreCase)
+            $inJava = $javaDir -and $p.StartsWith($javaDir, [StringComparison]::OrdinalIgnoreCase)
+            # Minecraft unpacks its own native libraries (LWJGL, OpenAL, JNA) into a temp folder: those are normal.
+            $gameNative = $file -match '(?i)^(lwjgl|liblwjgl|glfw|openal|jemalloc|jnidispatch|jinput|tinyfd|libglfw|SAPIWrapper|nfd|stb|discord_game_sdk)'
+            # Overlays and customisation tools that hook into every program on the PC.
+            $overlay = $p -match '(?i)\\(windhawk|nvidia|amd|ati technologies|intel|discord|obs-studio|obs|steam|overwolf|medal|rtss|rivatuner|msi afterburner|razer|logitech|lghub|wallpaper engine|translucenttb)\\|\\Microsoft\\|\\Common Files\\'
+            $badPlace = $p -match '(?i)\\(temp|tmp|downloads|desktop|recycle\.bin)\\'
+            $sig = $null
+            try { $sig = (Get-AuthenticodeSignature -LiteralPath $p).Status } catch { }
+            $nameHit = Find-Hits $file ($Script:Clients + @('inject', 'cheat', 'hack', 'bypass', 'clicker', 'vape', 'aimbot', 'killaura'))
+            if ($gameNative -and -not $nameHit.Count) { continue }
+            if ($overlay -and -not $nameHit.Count) {
+                if ($p -match '(?i)\\windhawk\\') { & $add 'INFO' "Windhawk mod in the process (PC customisation, not a cheat): $file" }
+                continue
+            }
+            if ($nameHit.Count) {
+                & $add 'FLAGGED' "Suspicious DLL inside Minecraft: $p  (name matches: $($nameHit -join ', '))"
+            } elseif ($badPlace) {
+                & $add 'FLAGGED' "DLL loaded from a temp / download folder: $p  (typical for injectors)"
+            } elseif (-not $inWin -and -not $inJava -and $sig -ne 'Valid') {
+                & $add 'WARNING' "Unsigned DLL from outside Java and Windows: $p"
+            }
+        }
+    } catch {
+        & $add 'WARNING' ('Could not read the loaded DLLs (' + $_.Exception.Message + '). Run as administrator.')
+    }
+
+    # ---- optional: search the game's memory for client strings
+    if ($Deep) {
+        # only words that never appear in vanilla Minecraft; "reach", "velocity" or "scaffold" are in the game itself
+        $sigs = $Script:Clients + @('killaura', 'aimassist', 'autoclicker', 'triggerbot', 'legitaura', 'chesstealer', 'cheststealer')
+        $found = Search-ProcessMemory $ProcId $sigs
+        if ($found -is [string]) { & $add 'WARNING' $found }
+        else {
+            & $add 'INFO' ('Memory scanned: {0} MB' -f $found.MB)
+            foreach ($k in $found.Hits.Keys) {
+                $lvl = if ($k -in $Script:Clients) { 'FLAGGED' } else { 'WARNING' }
+                & $add $lvl ("Found in game memory: '{0}' ({1}x)" -f $k, $found.Hits[$k])
+            }
+            if (-not $found.Hits.Count) { & $add 'CLEAN' 'No cheat client strings found in the scanned memory.' }
+        }
+    }
+    if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Nothing suspicious in start command and loaded DLLs.' }
+    return , $out
+}
+
+function Search-ProcessMemory([int]$ProcId, [string[]]$Sigs) {
+    $h = [CsMem]::OpenProcess(0x0410, $false, $ProcId)   # QUERY_INFORMATION | VM_READ
+    if ($h -eq [IntPtr]::Zero) { return 'Could not open the game memory. Run this tool as administrator.' }
+    $found = @{}
+    $patterns = foreach ($s in $Sigs) {
+        @{ Sig = $s; A = $s.ToLower(); U = $Latin1.GetString([Text.Encoding]::Unicode.GetBytes($s.ToLower())) }
+    }
+    $addr = [long]0; $total = [long]0; $cap = 1.5GB; $sw = [Diagnostics.Stopwatch]::StartNew()
+    $buf = New-Object byte[] (4MB)
+    try {
+        while ($total -lt $cap -and $sw.Elapsed.TotalSeconds -lt 60) {
+            $mbi = New-Object CsMem+MBI
+            if ([CsMem]::VirtualQueryEx($h, [IntPtr]$addr, [ref]$mbi, [Runtime.InteropServices.Marshal]::SizeOf($mbi)) -eq 0) { break }
+            $size = $mbi.RegionSize
+            $readable = $mbi.State -eq 0x1000 -and ($mbi.Protect -band 0xEE) -and -not ($mbi.Protect -band 0x101)
+            if ($readable -and $size -lt 512MB) {
+                $off = [long]0
+                while ($off -lt $size -and $total -lt $cap) {
+                    $len = [int][Math]::Min($buf.Length, $size - $off)
+                    $read = 0
+                    if ([CsMem]::ReadProcessMemory($h, [IntPtr]($addr + $off), $buf, $len, [ref]$read) -and $read -gt 0) {
+                        $lower = $Latin1.GetString($buf, 0, $read).ToLowerInvariant()
+                        foreach ($p in $patterns) {
+                            $c = 0; $i = $lower.IndexOf($p.A, [StringComparison]::Ordinal)
+                            while ($i -ge 0 -and $c -lt 50) { $c++; $i = $lower.IndexOf($p.A, $i + 1, [StringComparison]::Ordinal) }
+                            $i = $lower.IndexOf($p.U, [StringComparison]::Ordinal)
+                            while ($i -ge 0 -and $c -lt 100) { $c++; $i = $lower.IndexOf($p.U, $i + 1, [StringComparison]::Ordinal) }
+                            if ($c) { $found[$p.Sig] = [int]$found[$p.Sig] + $c }
+                        }
+                        $total += $read
+                    }
+                    $off += $len
+                }
+            }
+            $addr += [Math]::Max($size, 4096)
+            if ($addr -ge 0x7FFFFFFFFFFF) { break }
+        }
+    } finally {
+        [void][CsMem]::CloseHandle($h)
+    }
+    return @{ Hits = $found; MB = [int]($total / 1MB) }
+}
+
+# =====================================================================
+#  System check: running tools, files, recently run programs
+# =====================================================================
+function Get-ToolLevel([string]$Text) {
+    $t = $Text.ToLowerInvariant() -replace '[\s_.-]', ''
+    # anti-cheat software and this tool itself contain "cheat" too
+    if ($t -match 'anticheat|battleye|vanguard|vgtray|vgc|faceit|punkbuster|equ8|ricochet|cheatscanner|minecraftcheatscanner|cheatscan|liquidsstool') { return $null }
+    foreach ($lvl in $Script:Tools.Keys) {
+        foreach ($w in $Script:Tools[$lvl]) {
+            if ($t.Contains(($w -replace '[\s_.-]', ''))) { return @($lvl, $w) }
+        }
+    }
+    foreach ($c in $Script:Clients) { if ($t.Contains(($c -replace '[\s_.-]', ''))) { return @('FLAGGED', $c) } }
+    return $null
+}
+
+function Test-System {
+    $out = New-Object System.Collections.Generic.List[object]
+    $add = { param($level, $area, $text) $out.Add([pscustomobject]@{ Level = $level; Area = $area; Text = $text }) }
+
+    # ---- running programs
+    $seen = @{}
+    foreach ($p in (Get-CimInstance Win32_Process)) {
+        $key = [string]$p.Name + '|' + [string]$p.ExecutablePath
+        if ($seen[$key]) { continue }; $seen[$key] = 1
+        $hit = Get-ToolLevel ([string]$p.Name + ' ' + [IO.Path]::GetFileName([string]$p.ExecutablePath))
+        if ($hit) { & $add $hit[0] 'Running' ("{0} (PID {1}) matches '{2}'  {3}" -f $p.Name, $p.ProcessId, $hit[1], $p.ExecutablePath) }
+    }
+
+    # ---- suspicious files in typical places
+    $places = @(
+        @{ Name = 'Downloads'; Path = Join-Path $env:USERPROFILE 'Downloads'; Depth = 1 },
+        @{ Name = 'Desktop'; Path = [Environment]::GetFolderPath('Desktop'); Depth = 1 },
+        @{ Name = 'Documents'; Path = [Environment]::GetFolderPath('MyDocuments'); Depth = 0 },
+        @{ Name = 'Temp'; Path = $env:TEMP; Depth = 0 },
+        @{ Name = 'AppData'; Path = $env:APPDATA; Depth = 0 }
+    )
+    foreach ($pl in $places) {
+        if (-not (Test-Path -LiteralPath $pl.Path)) { continue }
+        $items = Get-ChildItem -LiteralPath $pl.Path -Recurse -Depth $pl.Depth -Force -ErrorAction SilentlyContinue |
+            Where-Object { $_.PSIsContainer -or $_.Extension -in '.exe', '.jar', '.dll', '.zip', '.rar', '.7z', '.ahk', '.bat', '.msi' }
+        foreach ($i in $items) {
+            $hit = Get-ToolLevel $i.Name
+            if (-not $hit) { continue }
+            $when = $i.LastWriteTime.ToString('yyyy-MM-dd HH:mm')
+            $lvl = if ($hit[0] -eq 'FLAGGED' -and $i.Extension -in '.exe', '.jar', '.dll', '.ahk') { 'FLAGGED' } else { 'WARNING' }
+            & $add $lvl $pl.Name ("{0}  matches '{1}', changed {2}" -f $i.FullName, $hit[1], $when)
+        }
+    }
+
+    # ---- programs that ran recently (Windows Prefetch, admin only)
+    $pf = Join-Path $env:WINDIR 'Prefetch'
+    try {
+        $files = Get-ChildItem -LiteralPath $pf -Filter *.pf -ErrorAction Stop
+        $n = 0
+        foreach ($f in $files) {
+            $exe = $f.Name -replace '-[0-9A-F]{8}\.pf$', ''
+            $hit = Get-ToolLevel $exe
+            if ($hit) { $n++; & $add $hit[0] 'Ran recently' ("{0} was started, last {1} (matches '{2}')" -f $exe, $f.LastWriteTime.ToString('yyyy-MM-dd HH:mm'), $hit[1]) }
+        }
+        & $add 'INFO' 'Ran recently' ("Checked {0} programs in the Windows Prefetch." -f $files.Count)
+    } catch {
+        & $add 'INFO' 'Ran recently' 'Prefetch (list of recently started programs) needs administrator rights.'
+    }
+
+    # ---- autostart and scheduled tasks: tools that start with Windows
+    try {
+        foreach ($s in @(Get-CimInstance Win32_StartupCommand)) {
+            $c = [string]$s.Command
+            $exe = if ($c -match '^"([^"]+)"') { $Matches[1] } else { ($c -split '\s')[0] }
+            $hit = Get-ToolLevel ([string]$s.Name + ' ' + [IO.Path]::GetFileName($exe))
+            if ($hit) { & $add $hit[0] 'Autostart' ("{0} starts with Windows: {1} (matches '{2}')" -f $s.Name, $c, $hit[1]) }
+        }
+        foreach ($t in @(Get-ScheduledTask -ErrorAction Stop | Where-Object { $_.TaskPath -notlike '\Microsoft\*' })) {
+            foreach ($a in @($t.Actions)) {
+                $x = [string]$a.Execute
+                if (-not $x) { continue }
+                $hit = Get-ToolLevel ($t.TaskName + ' ' + [IO.Path]::GetFileName($x.Trim('"')))
+                if ($hit) { & $add $hit[0] 'Autostart' ("Scheduled task {0} runs {1} {2} (matches '{3}')" -f $t.TaskName, $x, $a.Arguments, $hit[1]) }
+            }
+        }
+    } catch { }
+
+    # ---- recycle bin: deleted cheat files
+    try {
+        $shell = New-Object -ComObject Shell.Application
+        foreach ($item in $shell.NameSpace(10).Items()) {
+            $hit = Get-ToolLevel $item.Name
+            if ($hit) { & $add 'WARNING' 'Recycle bin' ("Deleted: {0} (matches '{1}')" -f $item.Name, $hit[1]) }
+        }
+    } catch { }
+
+    if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'System' 'No cheat tools, injectors or autoclickers found.' }
+    return , $out
+}
+
+# =====================================================================
+#  Injection paths: every way code can get into the game besides the mods folder
+# =====================================================================
+$Script:AgentArgRx = '(?i)-javaagent[:=]\S+|-agentpath[:=]\S+|-agentlib:\S+|-Xrunjdwp\S*|-Xbootclasspath\S*'
+$Script:SafeAgentRx = '(?i)lunar|badlion|feather|labymod|essential|authlib|log4j|jmx'
+
+function Test-Injection {
+    $out = New-Object System.Collections.Generic.List[object]
+    $add = { param($level, $area, $text) $out.Add([pscustomobject]@{ Level = $level; Area = $area; Text = $text }) }
+    $try = { param($area, [scriptblock]$sb) try { & $sb } catch { & $add 'INFO' $area ('Could not check: ' + $_.Exception.Message) } }
+    $argLevel = { param([string]$a) if ($a -match '(?i)weave') { 'WARNING' } elseif ($a -match $Script:SafeAgentRx -and $a -notmatch '(?i)\\(temp|downloads|desktop)\\') { 'INFO' } else { 'FLAGGED' } }
+
+    # ---- 1. Java options in Windows variables: added to EVERY Java program, including Minecraft
+    & $try 'Java options' {
+        $n = 0
+        foreach ($scope in 'User', 'Machine', 'Process') {
+            foreach ($v in 'JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS', 'CLASSPATH') {
+                $val = [Environment]::GetEnvironmentVariable($v, $scope)
+                if (-not $val) { continue }
+                $n++
+                $lvl = if ($val -match $Script:AgentArgRx) { 'FLAGGED' } elseif ($v -eq 'CLASSPATH') { 'WARNING' } else { 'WARNING' }
+                & $add $lvl 'Java options' ('{0} ({1}) = "{2}" - Java adds this to every program it starts, Minecraft included.' -f $v, $scope, $val)
+            }
+        }
+        if (-not $n) { & $add 'INFO' 'Java options' 'No global Java options (JAVA_TOOL_OPTIONS, _JAVA_OPTIONS, JDK_JAVA_OPTIONS) set.' }
+    }
+
+    # ---- 2. Windows ways to load a DLL into every program / into javaw
+    & $try 'Windows' {
+        foreach ($k in 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Windows', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows NT\CurrentVersion\Windows') {
+            $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+            if ($p -and $p.AppInit_DLLs -and $p.LoadAppInit_DLLs -eq 1) { & $add 'FLAGGED' 'Windows' ('AppInit_DLLs is active: "{0}" is loaded into every program.' -f $p.AppInit_DLLs) }
+        }
+        foreach ($exe in 'javaw.exe', 'java.exe', 'Minecraft.exe', 'MinecraftLauncher.exe', 'Lunar Client.exe') {
+            $k = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Image File Execution Options\$exe"
+            $p = Get-ItemProperty $k -ErrorAction SilentlyContinue
+            if (-not $p) { continue }
+            foreach ($name in 'Debugger', 'VerifierDlls', 'GlobalFlag') {
+                if ($p.$name) { & $add 'FLAGGED' 'Windows' ('{0} has "{1}" = {2} in Image File Execution Options - Windows runs / loads that every time it starts.' -f $exe, $name, $p.$name) }
+            }
+        }
+    }
+
+    # ---- 3. Java installations: auto-loaded jars, proxy DLLs, changed core files
+    & $try 'Java runtime' {
+        $roots = @("$env:ProgramFiles\Java", "$env:ProgramFiles\Eclipse Adoptium", "$env:ProgramFiles\Zulu", "$env:ProgramFiles\BellSoft", "$env:ProgramFiles\Amazon Corretto",
+            "${env:ProgramFiles(x86)}\Java", "${env:ProgramFiles(x86)}\Minecraft Launcher\runtime", "$env:APPDATA\.minecraft\runtime", "$env:USERPROFILE\.lunarclient\jre",
+            "$env:APPDATA\.feather", "$env:LOCALAPPDATA\Packages\Microsoft.4297127D64EC6_8wekyb3d8bbwe\LocalCache\Local\runtime", "$env:APPDATA\.tlauncher", "$env:APPDATA\PrismLauncher\java", "$env:APPDATA\badlion client")
+        $roots += @(Get-ChildItem "$env:ProgramFiles\Microsoft" -Directory -Filter 'jdk-*' -ErrorAction SilentlyContinue | ForEach-Object FullName)
+        if ($env:JAVA_HOME) { $roots += $env:JAVA_HOME }
+        $exes = @(foreach ($r in $roots) { if ($r -and (Test-Path -LiteralPath $r)) { Get-ChildItem -LiteralPath $r -Filter javaw.exe -File -Recurse -Depth 6 -ErrorAction SilentlyContinue } })
+        $exes += @(Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'" | Where-Object ExecutablePath | ForEach-Object { Get-Item -LiteralPath $_.ExecutablePath })
+        $proxy = '^(version|winmm|dinput8|d3d9|d3d11|dxgi|opengl32|winhttp|wininet|dbghelp|xinput1_3|xinput1_4|xinput9_1_0|dsound|hid|msimg32|iphlpapi|userenv|dwmapi|uxtheme|winspool|mswsock|powrprof|wtsapi32|cryptbase|ddraw|d3d8|d3d10|vulkan-1)\.dll$'
+        $stdExt = '^(access-bridge(-64|-32)?|cldrdata|dnsns|jaccess|jfxrt|localedata|nashorn|sunec|sunjce_provider|sunmscapi|sunpkcs11|zipfs|jfr|meta-index)\.jar$'
+        $done = @{}
+        foreach ($exe in $exes) {
+            $bin = $exe.DirectoryName; $jhome = Split-Path $bin
+            if ($done[$jhome.ToLowerInvariant()]) { continue }; $done[$jhome.ToLowerInvariant()] = 1
+            $ref = $exe.LastWriteTime
+            foreach ($f in @(Get-ChildItem -LiteralPath $bin -Filter *.dll -File -ErrorAction SilentlyContinue)) {
+                if ($f.Name -match $proxy) { & $add 'FLAGGED' 'Java runtime' ('{0} sits next to javaw.exe - a fake Windows DLL that Java loads instead of the real one (DLL hijack).' -f $f.FullName); continue }
+                if ([Math]::Abs(($f.LastWriteTime - $ref).TotalDays) -gt 2) {
+                    $sig = try { (Get-AuthenticodeSignature -LiteralPath $f.FullName).Status } catch { 'Unknown' }
+                    if ($sig -ne 'Valid') { & $add 'WARNING' 'Java runtime' ('{0} was added / changed later ({1}, Java is from {2}) and is not signed.' -f $f.FullName, $f.LastWriteTime.ToString('yyyy-MM-dd'), $ref.ToString('yyyy-MM-dd')) }
+                }
+            }
+            foreach ($dir in (Join-Path $jhome 'lib\ext'), (Join-Path $jhome 'jre\lib\ext'), (Join-Path $jhome 'lib\endorsed')) {
+                foreach ($j in @(Get-ChildItem -LiteralPath $dir -Filter *.jar -File -ErrorAction SilentlyContinue)) {
+                    if ($j.Name -match $stdExt) { continue }
+                    & $add 'FLAGGED' 'Java runtime' ('{0} is in Java''s auto-load folder: it is loaded into every Java program, Minecraft included.' -f $j.FullName)
+                }
+            }
+            foreach ($core in (Join-Path $jhome 'lib\modules'), (Join-Path $jhome 'lib\rt.jar'), (Join-Path $jhome 'jre\lib\rt.jar')) {
+                $c = Get-Item -LiteralPath $core -ErrorAction SilentlyContinue
+                if ($c -and ($c.LastWriteTime - $ref).TotalDays -gt 2) { & $add 'FLAGGED' 'Java runtime' ('{0} (Java''s own classes) was changed on {1}, after Java was installed ({2}).' -f $c.FullName, $c.LastWriteTime.ToString('yyyy-MM-dd'), $ref.ToString('yyyy-MM-dd')) }
+            }
+        }
+        & $add 'INFO' 'Java runtime' ('Checked {0} Java installation(s): {1}' -f $done.Count, (($done.Keys | ForEach-Object { $_ -replace '^.*\\(\.lunarclient|\.minecraft|java|runtime|jre)\\', '$1\' }) -join ', '))
+        # proxy DLLs in the game folders themselves
+        foreach ($g in "$env:APPDATA\.minecraft", "$env:APPDATA\.minecraft\bin", "$env:USERPROFILE\.lunarclient", "$env:USERPROFILE\.lunarclient\offline") {
+            foreach ($f in @(Get-ChildItem -LiteralPath $g -Filter *.dll -File -ErrorAction SilentlyContinue)) {
+                $lvl = if ($f.Name -match $proxy) { 'FLAGGED' } else { 'WARNING' }
+                & $add $lvl 'Game folder' ('{0}: a DLL in the game folder can be loaded into the game.' -f $f.FullName)
+            }
+        }
+    }
+
+    # ---- 4. launcher settings: extra JVM arguments (agents, boot classpath)
+    & $try 'Launcher' {
+        $roots = "$env:APPDATA\.minecraft", "$env:USERPROFILE\.lunarclient", "$env:APPDATA\.feather", "$env:APPDATA\PrismLauncher", "$env:APPDATA\MultiMC", "$env:APPDATA\.tlauncher",
+                 "$env:APPDATA\badlion client", "$env:APPDATA\.technic", "$env:USERPROFILE\curseforge\minecraft\Install", "$env:APPDATA\com.modrinth.theseus", "$env:APPDATA\ModrinthApp", "$env:USERPROFILE\.weave"
+        $skip = '(?i)\\(logs?|mods|assets|libraries|versions|saves|resourcepacks|shaderpacks|cache|jre|runtime|offline|screenshots|natives|crash-reports|webcache|textures|licenses)\\'
+        $n = 0; $hits = 0
+        foreach ($r in $roots) {
+            if (-not (Test-Path -LiteralPath $r)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $r -File -Recurse -Depth 3 -Include *.json, *.cfg, *.properties, *.toml, *.txt, *.ini -ErrorAction SilentlyContinue)) {
+                if ($f.FullName -match $skip -or $f.Length -gt 2MB) { continue }
+                $n++
+                $text = try { [IO.File]::ReadAllText($f.FullName) } catch { '' }
+                if (-not $text) { continue }
+                foreach ($m in [regex]::Matches($text, $Script:AgentArgRx)) {
+                    $a = $m.Value.Trim('",\')
+                    $lvl = & $argLevel $a
+                    if (++$hits -gt 20) { break }
+                    $why = if ($a -match '(?i)weave') { 'Weave loader: loads extra mods into Lunar from ~/.weave/mods (checked in section 1).' } else { 'the launcher adds this to the game start.' }
+                    & $add $lvl 'Launcher' ('{0} contains {1} - {2}' -f $f.FullName, $a, $why)
+                }
+                if ($f.Name -eq 'launcher_profiles.json') {
+                    foreach ($m in [regex]::Matches($text, '"javaDir"\s*:\s*"([^"]+)"')) {
+                        $jd = $m.Groups[1].Value -replace '\\\\', '\'
+                        if ($jd -match '(?i)\\(temp|downloads|desktop)\\') { & $add 'FLAGGED' 'Launcher' "Launcher profile uses Java from an odd place: $jd" }
+                        else { & $add 'INFO' 'Launcher' "Launcher profile uses its own Java: $jd" }
+                    }
+                }
+            }
+        }
+        & $add 'INFO' 'Launcher' "Checked $n launcher / instance settings files for extra JVM arguments."
+    }
+
+    # ---- 5. version files: what the launcher really starts
+    & $try 'Versions' {
+        $okMain = '^(net\.minecraft\.client\.main\.Main|net\.minecraft\.launchwrapper\.Launch|net\.fabricmc\.loader\.(impl\.)?launch\.knot\.KnotClient|org\.quiltmc\.loader\.impl\.launch\.knot\.KnotClient|cpw\.mods\.(modlauncher\.Launcher|bootstraplauncher\.BootstrapLauncher)|net\.minecraftforge\.bootstrap\.ForgeBootstrap|net\.neoforged\..+|net\.minecraft\.client\.Minecraft|net\.labymod\..+|com\.moonsworth\..+|optifine\..+|net\.ornithemc\..+|net\.legacyfabric\..+)$'
+        $okTweak = '^(optifine\.OptiFine(Forge)?Tweaker|(net\.minecraftforge|cpw\.mods)\.fml\.common\.launcher\.FML(Server)?Tweaker|org\.spongepowered\.asm\.launch\.MixinTweaker|com\.mumfrey\.liteloader\.launch\.LiteLoaderTweaker|net\.labymod\..+|gg\.essential\..+)$'
+        $okHost = '(?i)(^|\.)(minecraft\.net|mojang\.com|fabricmc\.net|minecraftforge\.net|neoforged\.net|quiltmc\.org|maven\.org|apache\.org|optifine\.net|spongepowered\.org|labymod\.net|legacyfabric\.net|jitpack\.io|ornithemc\.net|essential\.gg|modmaven\.dev|modrinth\.com|github\.com|githubusercontent\.com)$'
+        $n = 0
+        foreach ($fo in @(Find-ModFolders | Where-Object Kind -eq 'versions')) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $fo.Path -Filter *.json -File -Recurse -Depth 1 -ErrorAction SilentlyContinue)) {
+                if ($f.Length -gt 3MB) { continue }
+                $j = try { [IO.File]::ReadAllText($f.FullName) | ConvertFrom-Json } catch { $null }
+                if (-not $j -or -not ($j.PSObject.Properties.Name -contains 'mainClass')) { continue }
+                $n++
+                $v = $f.BaseName
+                $hit = Find-Hits ($v + ' ' + $j.mainClass + ' ' + $j.id) $Script:Clients
+                if ($hit.Count) { & $add 'FLAGGED' 'Versions' ('Version "{0}" is a cheat client ({1}).' -f $v, ($hit -join ', ')) }
+                if ($j.mainClass -and $j.mainClass -notmatch $okMain) { & $add 'WARNING' 'Versions' ('Version "{0}" starts a custom main class: {1} (normal: net.minecraft.client.main.Main, Fabric / Forge loaders).' -f $v, $j.mainClass) }
+                $argText = (@($j.minecraftArguments) + @($j.arguments.game | Where-Object { $_ -is [string] }) + @($j.arguments.jvm | Where-Object { $_ -is [string] })) -join ' '
+                foreach ($m in [regex]::Matches($argText, '--tweakClass\s+(\S+)')) {
+                    if ($m.Groups[1].Value -notmatch $okTweak) { & $add 'FLAGGED' 'Versions' ('Version "{0}" loads an unknown tweaker: {1} (tweakers can change the game code).' -f $v, $m.Groups[1].Value) }
+                }
+                foreach ($m in [regex]::Matches($argText, $Script:AgentArgRx)) { & $add (& $argLevel $m.Value) 'Versions' ('Version "{0}" starts the game with {1}' -f $v, $m.Value) }
+                foreach ($lib in @($j.libraries)) {
+                    $url = if ($lib.downloads.artifact.url) { $lib.downloads.artifact.url } else { $lib.url }
+                    if (-not $url) { continue }
+                    $h = try { ([Uri]$url).Host } catch { '' }
+                    if ($h -and $h -notmatch $okHost) { & $add 'WARNING' 'Versions' ('Version "{0}" downloads library {1} from an unusual server: {2}' -f $v, $lib.name, $h) }
+                }
+            }
+        }
+        & $add 'INFO' 'Versions' "Checked $n version files (main class, tweakers, JVM arguments, library sources)."
+    }
+
+    # ---- 7. Cracked paid cheats: a fake licence server on this PC needs a trusted root certificate and / or a hosts-file redirect
+    #         (the cracked Prestige injector installs a "mitmproxy" root certificate and answers for api.prestigeclient.vip itself)
+    & $try 'Certificates' {
+        $mitm = '(?i)mitmproxy|fiddler|do_not_trust|charles proxy|portswigger|burp|http ?toolkit|proxyman|httpdebugger|telerik'
+        $n = 0
+        foreach ($store in 'Cert:\CurrentUser\Root', 'Cert:\LocalMachine\Root') {
+            foreach ($c in @(Get-ChildItem -LiteralPath $store -ErrorAction SilentlyContinue)) {
+                $n++
+                if ($c.Subject -match $mitm -or $c.Issuer -match $mitm) {
+                    & $add 'WARNING' 'Certificates' ('Trusted root certificate "{0}" (valid from {1}, {2}) lets a program fake any website. Cracked cheats (e.g. Prestige) install one to fake their licence server; it is also used by developer tools - ask.' -f ($c.Subject -replace '^CN=', '' -replace ',.*$', ''), $c.NotBefore.ToString('yyyy-MM-dd HH:mm'), ($store -replace '^Cert:\\', ''))
+                }
+            }
+        }
+        & $add 'INFO' 'Certificates' "Checked $n trusted root certificates for interception / crack certificates."
+    }
+    & $try 'Hosts file' {
+        $hf = Join-Path $env:SystemRoot 'System32\drivers\etc\hosts'
+        $lines = @([IO.File]::ReadAllLines($hf) | ForEach-Object { ($_ -replace '#.*$', '').Trim() } | Where-Object { $_ })
+        $clientRx = ($Script:Clients | ForEach-Object { [regex]::Escape(($_ -replace '[\s_.-]', '')) }) -join '|'
+        $n = 0
+        foreach ($l in $lines) {
+            $parts = $l -split '\s+'
+            if ($parts.Count -lt 2) { continue }
+            $ip = $parts[0]
+            foreach ($h in $parts[1..($parts.Count - 1)]) {
+                $n++
+                $flat = $h.ToLowerInvariant() -replace '[\s_.-]', ''
+                $local = $ip -match '^(127\.|::1$|192\.168\.|10\.)'
+                if ($flat -match "($clientRx)") { & $add 'FLAGGED' 'Hosts file' ('{0} is redirected to {1} - the licence server of a cheat client is faked on this PC (cracked cheat).' -f $h, $ip) }
+                elseif ($local -and $h -match '(?i)licen[cs]e|hwid|auth|activation|client|loader') { & $add 'WARNING' 'Hosts file' ('{0} is redirected to {1} (this PC / local network) - typical for a cracked program with a faked licence check.' -f $h, $ip) }
+                elseif ($h -match '(?i)(mojang|minecraft(services)?|xboxlive|lunarclientprod|lunarclient|feathermc|badlion)\.(com|net|gg)$' -and $ip -notmatch '^0\.0\.0\.0$') { & $add 'WARNING' 'Hosts file' ('{0} (Minecraft / launcher server) is redirected to {1}.' -f $h, $ip) }
+            }
+        }
+        & $add 'INFO' 'Hosts file' ("Checked the hosts file ({0} entries, last changed {1})." -f $n, (Get-Item -LiteralPath $hf).LastWriteTime.ToString('yyyy-MM-dd HH:mm'))
+    }
+
+    if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Injection' 'No extra way for code to get into the game was found.' }
+    return , $out
+}
+
+# =====================================================================
+#  Bypass check: traces that were switched off, cleared, faked or hidden
+# =====================================================================
+if (-not ('CsDos' -as [type])) {
+    Add-Type @'
+using System;
+using System.Text;
+using System.Runtime.InteropServices;
+public static class CsDos {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern uint QueryDosDevice(string name, StringBuilder target, int max);
+}
+'@
+}
+
+# Readers for the NTFS file journal and Prefetch files (both need administrator rights).
+if (-not ('CsForensic' -as [type])) {
+    Add-Type @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Text;
+using System.Text.RegularExpressions;
+using System.Runtime.InteropServices;
+
+public class UsnEntry { public string Name; public string NewName; public DateTime Time; public uint Reason; public ulong Parent; public string Dir; }
+
+public static class CsForensic {
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    static extern IntPtr CreateFile(string name, uint access, uint share, IntPtr sec, uint disp, uint flags, IntPtr tmpl);
+    [DllImport("kernel32.dll", SetLastError = true)]
+    static extern bool DeviceIoControl(IntPtr h, uint code, byte[] inBuf, int inSize, byte[] outBuf, int outSize, out int ret, IntPtr ov);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [StructLayout(LayoutKind.Sequential)] struct FILE_ID_DESCRIPTOR { public int dwSize; public int Type; public long FileId; public long Pad; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenFileById(IntPtr hint, ref FILE_ID_DESCRIPTOR id, uint access, uint share, IntPtr sec, uint flags);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern uint GetFinalPathNameByHandle(IntPtr h, StringBuilder buf, uint size, uint flags);
+    [DllImport("ntdll.dll")] static extern uint RtlGetCompressionWorkSpaceSize(ushort fmt, out uint ws, out uint fs);
+
+    // Folder of a journal entry: the parent folder usually still exists even when the file is deleted.
+    public static void ResolveDirs(string drive, List<UsnEntry> entries) {
+        IntPtr hint = CreateFile(drive + @"\", 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
+        if (hint == new IntPtr(-1)) return;
+        var cache = new Dictionary<ulong, string>();
+        try {
+            foreach (var e in entries) e.Dir = Resolve(hint, e.Parent, cache, 0);
+        } finally { CloseHandle(hint); }
+    }
+
+    // open the folder by its id; if it was deleted, take its name from the journal and resolve its parent
+    static string Resolve(IntPtr hint, ulong r, Dictionary<ulong, string> cache, int depth) {
+        string dir;
+        if (cache.TryGetValue(r, out dir)) return dir;
+        dir = null;
+        var id = new FILE_ID_DESCRIPTOR { dwSize = Marshal.SizeOf(typeof(FILE_ID_DESCRIPTOR)), Type = 0, FileId = (long)r };
+        IntPtr h = OpenFileById(hint, ref id, 0x80, 7, IntPtr.Zero, 0x02000000);
+        if (h != new IntPtr(-1)) {
+            var sb = new StringBuilder(1024);
+            if (GetFinalPathNameByHandle(h, sb, 1024, 0) > 0) dir = sb.ToString().Replace(@"\\?\", "");
+            CloseHandle(h);
+        } else {
+            KeyValuePair<string, ulong> d;
+            if (depth < 64 && dirs.TryGetValue(r, out d) && d.Value != r) {
+                string parent = Resolve(hint, d.Value, cache, depth + 1);
+                if (parent != null) dir = parent.TrimEnd('\\') + "\\" + d.Key;
+            }
+        }
+        cache[r] = dir;
+        return dir;
+    }
+    [DllImport("ntdll.dll")] static extern uint RtlDecompressBufferEx(ushort fmt, byte[] outBuf, int outSize, byte[] inBuf, int inSize, out int finalSize, byte[] work);
+
+    public const uint Create = 0x100, Delete = 0x200, RenameOld = 0x1000, RenameNew = 0x2000;
+    // every folder seen in the journal (name + parent), so paths of deleted folders can be rebuilt
+    static Dictionary<ulong, KeyValuePair<string, ulong>> dirs = new Dictionary<ulong, KeyValuePair<string, ulong>>();
+
+    // Reads the whole USN journal of a drive; keeps creates / deletes / renames of names matching the regex.
+    public static List<UsnEntry> ReadUsn(string drive, string nameRegex, DateTime since, out string info) {
+        var list = new List<UsnEntry>();
+        info = "";
+        IntPtr h = CreateFile(@"\\.\" + drive, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+        if (h == new IntPtr(-1)) { info = "cannot open " + drive + " (error " + Marshal.GetLastWin32Error() + ")"; return list; }
+        try {
+            byte[] q = new byte[80]; int ret;
+            if (!DeviceIoControl(h, 0x000900f4, null, 0, q, q.Length, out ret, IntPtr.Zero)) { info = "journal query failed (error " + Marshal.GetLastWin32Error() + ")"; return list; }
+            ulong jid = BitConverter.ToUInt64(q, 0); long start = BitConverter.ToInt64(q, 8); long next = BitConverter.ToInt64(q, 16);
+            var rx = new Regex(nameRegex, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+            var oldNames = new Dictionary<ulong, string>();
+            byte[] input = new byte[40], buf = new byte[1 << 20];
+            long records = 0; DateTime oldest = DateTime.MaxValue;
+            while (start < next) {
+                Array.Clear(input, 0, 40);
+                BitConverter.GetBytes(start).CopyTo(input, 0);
+                BitConverter.GetBytes(0xFFFFFFFFu).CopyTo(input, 8);
+                BitConverter.GetBytes(jid).CopyTo(input, 32);
+                if (!DeviceIoControl(h, 0x000900bb, input, 40, buf, buf.Length, out ret, IntPtr.Zero)) { info = "journal read failed (error " + Marshal.GetLastWin32Error() + ") "; break; }
+                if (ret <= 8) break;
+                long nextStart = BitConverter.ToInt64(buf, 0);
+                int off = 8;
+                while (off + 60 <= ret) {
+                    int len = BitConverter.ToInt32(buf, off);
+                    if (len <= 0) break;
+                    if (BitConverter.ToUInt16(buf, off + 4) == 2) {
+                        records++;
+                        ulong fref = BitConverter.ToUInt64(buf, off + 8), pref = BitConverter.ToUInt64(buf, off + 16);
+                        DateTime t = DateTime.FromFileTime(BitConverter.ToInt64(buf, off + 32));
+                        if (t < oldest) oldest = t;
+                        uint reason = BitConverter.ToUInt32(buf, off + 40);
+                        string name = Encoding.Unicode.GetString(buf, off + BitConverter.ToUInt16(buf, off + 58), BitConverter.ToUInt16(buf, off + 56));
+                        if ((reason & RenameOld) != 0) oldNames[fref] = name;
+                        if ((BitConverter.ToUInt32(buf, off + 52) & 0x10) != 0 && (reason & RenameOld) == 0) dirs[fref] = new KeyValuePair<string, ulong>(name, pref);
+                        if (t >= since) {
+                            if ((reason & RenameNew) != 0) {
+                                string old;
+                                if (oldNames.TryGetValue(fref, out old) && old != name && (rx.IsMatch(old) || rx.IsMatch(name)))
+                                    list.Add(new UsnEntry { Name = old, NewName = name, Time = t, Reason = RenameNew, Parent = pref });
+                            } else if ((reason & (Create | Delete)) != 0 && rx.IsMatch(name)) {
+                                list.Add(new UsnEntry { Name = name, Time = t, Reason = reason & (Create | Delete), Parent = pref });
+                            }
+                        }
+                        if ((reason & RenameNew) != 0) oldNames.Remove(fref);
+                    }
+                    off += len;
+                }
+                if (nextStart <= start) break;
+                start = nextStart;
+            }
+            info = records + " journal records, oldest " + (oldest == DateTime.MaxValue ? "-" : oldest.ToString("yyyy-MM-dd HH:mm"));
+        } finally { CloseHandle(h); }
+        return list;
+    }
+
+    // Prefetch file (Windows 10/11, MAM-compressed SCCA v30/31): run count, last run times, files the program loaded.
+    public static string[] ReadPrefetch(string path, out DateTime[] runs, out int runCount) {
+        byte[] d = File.ReadAllBytes(path);
+        runs = new DateTime[0]; runCount = 0;
+        if (d.Length > 8 && d[0] == 'M' && d[1] == 'A' && d[2] == 'M') {
+            int size = BitConverter.ToInt32(d, 4);
+            byte[] o = new byte[size], src = new byte[d.Length - 8];
+            Array.Copy(d, 8, src, 0, src.Length);
+            uint ws, fs; RtlGetCompressionWorkSpaceSize(4, out ws, out fs);
+            int fin;
+            uint st = RtlDecompressBufferEx(4, o, size, src, src.Length, out fin, new byte[ws]);
+            if (st != 0) throw new Exception("decompress failed 0x" + st.ToString("X"));
+            d = o;
+        }
+        if (d.Length < 0xD4 || d[4] != 'S' || d[5] != 'C' || d[6] != 'C' || d[7] != 'A') throw new Exception("not a prefetch file");
+        var rl = new List<DateTime>();
+        for (int i = 0; i < 8; i++) { long ft = BitConverter.ToInt64(d, 0x80 + i * 8); if (ft > 0) rl.Add(DateTime.FromFileTime(ft)); }
+        runs = rl.ToArray();
+        runCount = BitConverter.ToInt32(d, 0x54) == 0x128 ? BitConverter.ToInt32(d, 0xC8) : BitConverter.ToInt32(d, 0xD0);
+        int so = BitConverter.ToInt32(d, 0x64), ss = BitConverter.ToInt32(d, 0x68);
+        if (so <= 0 || so + ss > d.Length) return new string[0];
+        return Encoding.Unicode.GetString(d, so, ss).Split(new[] { '\0' }, StringSplitOptions.RemoveEmptyEntries);
+    }
+}
+'@
+}
+
+# Commands that switch off or wipe the traces a screenshare relies on.
+function Find-BypassCommands([string[]]$Lines, [string]$Source) {
+    # MCSCANNER-RULES (marker: script blocks holding these rules are this tool, not a user command)
+    $svc = '(sysmain|pcasvc|dps|eventlog|bam|appinfo|diagtrack)'
+    $rules = @(
+        @('FLAGGED', "\b(sc|sc\.exe)\s+(stop|config|delete|pause)\s+`"?$svc\b", 'stops or changes a service that records program use'),
+        @('FLAGGED', "\bnet(1)?\s+stop\s+`"?$svc\b", 'stops a service that records program use'),
+        @('FLAGGED', "\b(stop|set|suspend)-service\b.*\b$svc\b", 'stops or changes a service that records program use'),
+        @('FLAGGED', '\bwevtutil(\.exe)?\s+(cl|clear-log|sl|set-log)\b|\b(clear|remove|limit)-eventlog\b', 'clears or changes an event log'),
+        @('FLAGGED', '\bfsutil(\.exe)?\s+usn\s+deletejournal\b', 'deletes the NTFS file journal (list of changed / deleted files)'),
+        @('FLAGGED', '\b(del|erase|rd|rmdir|remove-item|ri|rm)\b.*\\prefetch\b', 'deletes Prefetch files (list of started programs)'),
+        @('FLAGGED', '\b(reg(\.exe)?\s+delete|remove-item(property)?|clear-item(property)?|rp)\b.*(\\bam\b|userassist|muicache|recentdocs|bagmru|shellbags|appcompatcache|compatibility assistant|\\recent\b)', 'deletes program-run traces'),
+        @('FLAGGED', '\b(reg(\.exe)?\s+add|set-itemproperty|new-itemproperty|sp)\b.*(start_trackprogs|start_trackdocs|enableprefetcher|enablesuperfetch)', 'switches off Windows activity tracking'),
+        @('FLAGGED', '\bclear-history\b|historysavestyle\s+savenothing|\b(remove-item|del|erase|clear-content|set-content|ri|rm)\b.*consolehost_history', 'clears the PowerShell command history'),
+        @('WARNING', '\b(cipher(\.exe)?\s+/w|sdelete(64)?|bleachbit|privazer)\b', 'wipes deleted files so they cannot be recovered'),
+        @('WARNING', '\b(taskkill|stop-process|kill|spps)\b.*\bexplorer\b', 'restarts Explorer (clears traces kept in its memory)'),
+        @('WARNING', '\bset-date\b|\bw32tm\b.*/unregister', 'changes the system clock (can fake file times)'),
+        @('WARNING', '\battrib(\.exe)?\s+\+[hs]\b|attributes\s*=\s*.*hidden', 'hides files')
+    )
+    foreach ($line in $Lines) {
+        # skip regex rule text (other scanners, this tool): real commands do not contain \b or (?i)
+        if (-not $line -or $line.Contains('\b') -or $line.Contains('(?i)')) { continue }
+        foreach ($r in $rules) {
+            if ($line -match $r[1]) {
+                $t = $line.Trim(); if ($t.Length -gt 180) { $t = $t.Substring(0, 180) + ' …' }
+                [pscustomobject]@{ Level = $r[0]; Area = 'Command history'; Text = ('{0}: "{1}" ({2})' -f $Source, $t, $r[2]) }
+                break
+            }
+        }
+    }
+}
+
+function ConvertFrom-Rot13([string]$s) {
+    $c = $s.ToCharArray()
+    for ($i = 0; $i -lt $c.Length; $i++) {
+        $n = [int]$c[$i]
+        if ($n -ge 65 -and $n -le 90) { $c[$i] = [char](65 + ($n - 65 + 13) % 26) }
+        elseif ($n -ge 97 -and $n -le 122) { $c[$i] = [char](97 + ($n - 97 + 13) % 26) }
+    }
+    -join $c
+}
+
+# Is this a program file a user dropped somewhere (not Windows, not an installed app, not a temp installer)?
+function Test-UserProgramPath([string]$p) {
+    if (-not $p -or $p -notmatch '^[A-Za-z]:\\') { return $false }
+    if ($p -notmatch '(?i)\.(exe|jar|bat|cmd|ahk|vbs|ps1|dll)$') { return $false }
+    if ($p -match '(?i)\\AppData\\Local\\Temp\\|\\Windows\\|\\Program Files|\\WindowsApps\\|\\AppData\\Local\\Microsoft\\|\\AppData\\Local\\Programs\\') { return $false }
+    # apps that update themselves into a new version folder (Roblox, Discord, Medal ...) leave old paths behind
+    if ($p -match '(?i)\\(versions?|version-[0-9a-f]+|app-[\d.]+|current|packages|\d+\.\d+[\d.]*)\\') { return $false }
+    if ($p.IndexOfAny([IO.Path]::GetInvalidPathChars()) -ge 0) { return $false }
+    return $true
+}
+# installers and updaters delete themselves: a gone one is normal
+function Get-GoneLevel([string]$p) {
+    if ((($p -split '\\')[-1]) -match '(?i)setup|install|webinst|update|uninst|bootstrap|vc_?redist|dotnet|_is\d') { 'INFO' } else { 'WARNING' }
+}
+
+function Test-Bypass {
+    $out = New-Object System.Collections.Generic.List[object]
+    $add = { param($level, $area, $text) $out.Add([pscustomobject]@{ Level = $level; Area = $area; Text = $text }) }
+    $try = { param($area, [scriptblock]$sb) try { & $sb } catch { & $add 'INFO' $area ('Could not check: ' + $_.Exception.Message) } }
+    $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    $now = Get-Date
+    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $fmt = 'yyyy-MM-dd HH:mm'
+    $ago = { param([datetime]$t) $m = [int]($now - $t).TotalMinutes; if ($m -lt 120) { "$m min ago" } elseif ($m -lt 2880) { '{0} h ago' -f [int]($m / 60) } else { '{0} days ago' -f [int]($m / 1440) } }
+
+    # ---- 1. restart right before the screenshare clears everything that only lives in memory
+    & $try 'Restart' {
+        $up = $now - $boot
+        if ($up.TotalMinutes -lt 30) { & $add 'WARNING' 'Restart' ('PC was restarted {0} ({1}). A restart clears traces in memory (game strings, Explorer, services). Ask why.' -f (& $ago $boot), $boot.ToString($fmt)) }
+        else { & $add 'INFO' 'Restart' ('PC running since {0} ({1}).' -f $boot.ToString($fmt), (& $ago $boot)) }
+    }
+
+    # ---- 2. services and drivers that record which programs ran
+    & $try 'Services' {
+        $info = @{
+            'EventLog' = @('FLAGGED', 'Windows Event Log: without it nothing is logged')
+            'SysMain'  = @('WARNING', 'SysMain: writes the Prefetch (list of started programs). Often switched off by "PC tweaks", but it also hides traces - ask when and why')
+            'PcaSvc'   = @('WARNING', 'Program Compatibility Assistant: remembers started programs')
+            'DPS'      = @('WARNING', 'Diagnostic Policy Service: keeps traces of started programs in memory')
+        }
+        foreach ($name in $info.Keys) {
+            $s = Get-CimInstance Win32_Service -Filter "Name='$name'"
+            if (-not $s) { & $add 'FLAGGED' 'Services' "$name service is missing."; continue }
+            $lvl, $why = $info[$name]
+            if ($s.StartMode -eq 'Disabled') { & $add $lvl 'Services' "$($s.DisplayName) is DISABLED. $why." }
+            elseif ($s.State -ne 'Running') {
+                $l = if ($name -eq 'DPS' -and $s.StartMode -eq 'Manual') { 'INFO' } else { $lvl }
+                & $add $l 'Services' "$($s.DisplayName) is not running (start: $($s.StartMode)). $why."
+            } elseif ($s.ProcessId) {
+                $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($s.ProcessId)"
+                if ($p -and $p.CreationDate -gt $boot.AddMinutes(30)) {
+                    $l = switch ($name) { 'EventLog' { 'FLAGGED' } 'DPS' { 'INFO' } default { 'WARNING' } }
+                    & $add $l 'Services' ('{0} was (re)started at {1}, {2} after boot. Restarting it clears the traces it held in memory.' -f $s.DisplayName, $p.CreationDate.ToString($fmt), ('{0:%h}h {0:%m}m' -f ($p.CreationDate - $boot)))
+                }
+            }
+        }
+        $bam = Get-CimInstance Win32_SystemDriver -Filter "Name='bam'"
+        if (-not $bam) { & $add 'WARNING' 'Services' 'BAM driver (Background Activity Moderator, logs every started program) not found.' }
+        elseif ($bam.StartMode -eq 'Disabled' -or $bam.State -ne 'Running') { & $add 'FLAGGED' 'Services' "BAM driver (logs every started program) is $($bam.State) / $($bam.StartMode). It is only switched off to hide traces." }
+        foreach ($e in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'")) {
+            if ($e.CreationDate -gt $boot.AddMinutes(30)) {
+                $l = if ($e.CreationDate -gt $now.AddMinutes(-30)) { 'WARNING' } else { 'INFO' }
+                & $add $l 'Services' ('Explorer was restarted at {0} ({1}). Restarting Explorer clears traces in its memory; it also happens after crashes or theme tools.' -f $e.CreationDate.ToString($fmt), (& $ago $e.CreationDate))
+            }
+        }
+    }
+
+    # ---- 3. event logs: cleared logs, services stopped or switched off
+    & $try 'Event logs' {
+        $since = $now.AddDays(-30)
+        $cleared = @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 104; StartTime = $since } -ErrorAction SilentlyContinue)
+        if ($admin) { $cleared += @(Get-WinEvent -FilterHashtable @{ LogName = 'Security'; Id = 1102; StartTime = $since } -ErrorAction SilentlyContinue) }
+        foreach ($e in $cleared) {
+            $l = if ($e.TimeCreated -gt $now.AddDays(-7)) { 'FLAGGED' } else { 'WARNING' }
+            $what = ([string]$e.Message -split "`n")[0].Trim()
+            & $add $l 'Event logs' ('Event log was CLEARED at {0} ({1}): {2}' -f $e.TimeCreated.ToString($fmt), (& $ago $e.TimeCreated), $what)
+        }
+        $sys = Get-WinEvent -ListLog System
+        $oldest = (Get-WinEvent -LogName System -MaxEvents 1 -Oldest).TimeCreated
+        if ($oldest -gt $now.AddDays(-3) -and $sys.FileSize -lt 0.8 * $sys.MaximumSizeInBytes) {
+            & $add 'WARNING' 'Event logs' ('System log only goes back to {0} and is not full - it was probably cleared or recreated.' -f $oldest.ToString($fmt))
+        } else { & $add 'INFO' 'Event logs' ('System log goes back to {0}.' -f $oldest.ToString($fmt)) }
+
+        $watch = 'sysmain|pcasvc|dps|eventlog|bam|appinfo'
+        foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7040; StartTime = $now.AddDays(-14) } -ErrorAction SilentlyContinue)) {
+            $p = @($e.Properties | ForEach-Object { [string]$_.Value })
+            if ($p.Count -ge 4 -and $p[3] -match "^($watch)$") {
+                if ($p[2] -match '^auto|automat') { continue }   # switched on again: harmless
+                $fresh = $e.TimeCreated -gt $now.AddDays(-1)
+                $l = if ($p[2] -match 'disabl|deaktiv') { if ($fresh) { 'FLAGGED' } else { 'WARNING' } } elseif ($fresh) { 'WARNING' } else { 'INFO' }
+                & $add $l 'Event logs' ('{0}: start type changed from "{1}" to "{2}" at {3} ({4}).' -f $p[0], $p[1], $p[2], $e.TimeCreated.ToString($fmt), (& $ago $e.TimeCreated))
+            }
+        }
+        $names = @{}; foreach ($n in 'SysMain', 'PcaSvc', 'DPS', 'EventLog', 'Appinfo') { $s = Get-CimInstance Win32_Service -Filter "Name='$n'"; if ($s) { $names[$s.DisplayName] = $n } }
+        $stops = 0
+        foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7036, 7034, 7031; StartTime = $now.AddDays(-7) } -ErrorAction SilentlyContinue)) {
+            $p = @($e.Properties | ForEach-Object { [string]$_.Value })
+            if (-not $p.Count -or -not $names.ContainsKey($p[0])) { continue }
+            if ($e.Id -eq 7036 -and $p[1] -notmatch 'stop|beendet') { continue }
+            if ($e.TimeCreated -lt $boot -and $e.TimeCreated -gt $boot.AddMinutes(-5)) { continue }   # normal shutdown
+            if (++$stops -gt 10) { break }
+            $how = if ($e.Id -eq 7036) { 'was stopped' } else { 'was killed / crashed' }
+            & $add 'WARNING' 'Event logs' ('{0} {1} at {2} ({3}).' -f $p[0], $how, $e.TimeCreated.ToString($fmt), (& $ago $e.TimeCreated))
+        }
+    }
+
+    # ---- 4. NTFS file journal (records every created / deleted file): deleting it wipes that history
+    & $try 'File journal' {
+        $txt = (fsutil usn queryjournal C: 2>$null) -join "`n"
+        if ($txt -match '(?i)Journal.?ID\s*:\s*(0x[0-9a-f]+)') {
+            $created = [DateTime]::FromFileTime([Convert]::ToInt64($Matches[1], 16))
+            if ($created -gt $boot) { & $add 'FLAGGED' 'File journal' ('The file journal of C: was deleted and recreated at {0} ({1}), after the last restart. That wipes the record of deleted files.' -f $created.ToString($fmt), (& $ago $created)) }
+            elseif ($created -gt $now.AddDays(-7)) { & $add 'WARNING' 'File journal' ('The file journal of C: was recreated at {0} ({1}). Windows updates can do this, deleting it on purpose hides deleted files.' -f $created.ToString($fmt), (& $ago $created)) }
+            else { & $add 'INFO' 'File journal' ('File journal of C: exists since {0} (not reset).' -f $created.ToString('yyyy-MM-dd')) }
+        } elseif ($txt -match '(?i)not active|nicht aktiv') { & $add 'FLAGGED' 'File journal' 'The file journal of C: is switched off.' }
+        else { & $add 'INFO' 'File journal' 'Could not read the file journal.' }
+
+        # as admin: read the journal itself - deleted and renamed jars / programs of the last 7 days
+        if (-not $admin) { & $add 'INFO' 'File journal' 'Reading deleted and renamed files from the journal needs administrator rights.'; return }
+        $info = ''
+        $ev = [CsForensic]::ReadUsn('C:', '\.(jar|exe|dll|ahk|bat|cmd|pf|ps1|vbs|zip|rar|7z|disabled)$', $now.AddDays(-7), [ref]$info)
+        & $add 'INFO' 'File journal' "Read the file journal of C: ($info)."
+        [CsForensic]::ResolveDirs('C:', $ev)
+        $full = { param($e, [string]$n) if ($e.Dir) { $e.Dir.TrimEnd('\') + '\' + $n } else { $n } }
+        $created = @{}
+        foreach ($e in $ev) { if (-not $e.NewName -and ($e.Reason -band 0x100)) { $k = $e.Name.ToLowerInvariant(); if (-not $created[$k] -or $created[$k] -lt $e.Time) { $created[$k] = $e.Time } } }
+        $seenJ = @{}; $pfDel = New-Object System.Collections.Generic.List[object]; $jarDel = 0; $ren = 0
+        foreach ($e in @($ev | Sort-Object Time -Descending)) {
+            $when = '{0} ({1})' -f $e.Time.ToString($fmt), (& $ago $e.Time)
+            if ($e.NewName) {
+                $a = $e.Name; $b = $e.NewName
+                if ($seenJ["r|$a|$b"]) { continue }; $seenJ["r|$a|$b"] = 1
+                $hit = Get-ToolLevel ($a + ' ' + $b)
+                if ($hit) { & $add 'FLAGGED' 'File journal' ("Renamed {0} -> {1} at {2} (matches '{3}')" -f (& $full $e $a), $b, $when, $hit[1]); continue }
+                # updaters replace a file by renaming the old one to a temp name and writing the new one: not interesting
+                $ca = $created[$a.ToLowerInvariant()]
+                if ($b -match '^[0-9A-Fa-f]{12,}$|\.(tmp|old|bak)$|^~|\.~' -or ($ca -and $ca -ge $e.Time.AddMinutes(-1))) { continue }
+                if ($ren -ge 15) { continue }
+                if ($a -match '(?i)\.jar$' -and $b -notmatch '(?i)\.jar$') { $ren++; & $add 'WARNING' 'File journal' ('Jar renamed so it is no longer loaded / looks like something else: {0} -> {1} at {2}' -f (& $full $e $a), $b, $when) }
+                elseif ($b -match '(?i)\.jar$' -and $a -notmatch '(?i)\.jar$') { $ren++; & $add 'WARNING' 'File journal' ('File renamed into a jar: {0} -> {1} at {2}' -f (& $full $e $a), $b, $when) }
+                continue
+            }
+            if (-not ($e.Reason -band 0x200)) { continue }
+            $k = $e.Name.ToLowerInvariant()
+            if ($seenJ["d|$k"]) { continue }; $seenJ["d|$k"] = 1
+            if ($k.EndsWith('.pf')) { $pfDel.Add($e); continue }
+            $path = & $full $e $e.Name
+            $hit = Get-ToolLevel $e.Name
+            if ($hit) { & $add 'FLAGGED' 'File journal' ("DELETED: {0} at {1} (matches '{2}')" -f $path, $when, $hit[1]); continue }
+            # a jar that was deleted and not created again (an update creates it again)
+            if ($k.EndsWith('.jar') -and -not ($created[$k] -and $created[$k] -gt $e.Time) -and -not ($e.Dir -and (Test-Path -LiteralPath $path)) -and $jarDel -lt 15) {
+                $folderGone = if ($e.Dir -and -not (Test-Path -LiteralPath $e.Dir)) { ' - the whole folder is deleted too' } else { '' }
+                $jarDel++; & $add 'WARNING' 'File journal' ('Jar DELETED: {0} at {1}{2}' -f $path, $when, $folderGone)
+            }
+        }
+        if ($pfDel.Count) {
+            $t = @($pfDel | Sort-Object Time | ForEach-Object Time)
+            $burst = 0; for ($i = 0; $i -lt $t.Count; $i++) { $c = @($t | Where-Object { $_ -ge $t[$i] -and $_ -le $t[$i].AddMinutes(10) }).Count; if ($c -gt $burst) { $burst = $c } }
+            $l = if ($burst -ge 10) { 'FLAGGED' } else { 'WARNING' }
+            & $add $l 'File journal' ('{0} Prefetch files were deleted between {1} and {2} (up to {3} within 10 minutes), e.g. {4}. Windows rarely deletes them itself.' -f $pfDel.Count, $t[0].ToString($fmt), $t[-1].ToString($fmt), $burst, (($pfDel | Select-Object -First 4 | ForEach-Object Name) -join ', '))
+        }
+        # deleted files whose name says nothing: still worth one line each when they were in the usual hiding places
+        $odd = 0
+        foreach ($e in @($ev | Where-Object { -not $_.NewName -and ($_.Reason -band 0x200) -and $_.Dir -match '(?i)\\(Downloads|Desktop)(\\|$)' -and $_.Name -match '(?i)\.(exe|jar|dll|ahk)$' } | Sort-Object Time -Descending)) {
+            if ($seenJ["o|$($e.Dir)|$($e.Name)"] -or $odd -ge 10) { continue }; $seenJ["o|$($e.Dir)|$($e.Name)"] = 1
+            $p = & $full $e $e.Name
+            if (Test-Path -LiteralPath $p) { continue }
+            $odd++; & $add 'INFO' 'File journal' ('Deleted from {0}: {1} at {2}' -f ($e.Dir -replace '^.*\\', ''), $p, $e.Time.ToString($fmt))
+        }
+    }
+
+    # ---- 5. Prefetch (list of started programs)
+    & $try 'Prefetch' {
+        $ep = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management\PrefetchParameters' -ErrorAction SilentlyContinue).EnablePrefetcher
+        if ($ep -eq 0) { & $add 'WARNING' 'Prefetch' 'Prefetch is switched off in the registry (EnablePrefetcher = 0): Windows does not record started programs.' }
+        $pf = Join-Path $env:WINDIR 'Prefetch'
+        if ($admin) {
+            $files = @(Get-ChildItem -LiteralPath $pf -Filter *.pf -ErrorAction Stop)
+            if ($files.Count -lt 30) { & $add 'FLAGGED' 'Prefetch' "Only $($files.Count) Prefetch files - a normal PC has 100+. It was probably emptied." }
+            else {
+                $first = ($files | Sort-Object CreationTime | Select-Object -First 1).CreationTime
+                $last = ($files | Sort-Object LastWriteTime -Descending | Select-Object -First 1).LastWriteTime
+                if ($first -gt $now.AddDays(-1)) { & $add 'WARNING' 'Prefetch' ('All {0} Prefetch files are newer than {1} - it was probably emptied recently.' -f $files.Count, $first.ToString($fmt)) }
+                if ($last -lt $boot) { & $add 'WARNING' 'Prefetch' ('Prefetch has not recorded anything since the restart (newest {0}) - it is not working.' -f $last.ToString($fmt)) }
+                else { & $add 'INFO' 'Prefetch' ("$($files.Count) Prefetch files, newest {0}." -f $last.ToString($fmt)) }
+            }
+            # read inside every Prefetch file: programs that ran and were deleted, and every jar / DLL Java loaded
+            $native = '(?i)^(lwjgl|liblwjgl|glfw|openal|jemalloc|jnidispatch|jinput|tinyfd|libglfw|sapiwrapper|nfd|stb|discord_game_sdk|java|jvm|awt|net|nio|zip|jimage|management|verify|instrument|attach|sunmscapi|prefs|fontmanager|lcms|freetype|jsound|dt_|jaas|j2pkcs11|w2k_lsa_auth|sspi_bridge|extnet|rmi|mlib_image|javajpeg|splashscreen|jawt|syslookup|jli|vcruntime|msvcp|ucrtbase|api-ms-win)'
+            $gone = 0; $jgone = 0; $parsed = 0; $javaRuns = @()
+            foreach ($f in $files) {
+                $runs = $null; $rc = 0
+                try { $names = [CsForensic]::ReadPrefetch($f.FullName, [ref]$runs, [ref]$rc) } catch { continue }
+                $parsed++
+                $lastRun = @($runs | Sort-Object -Descending)[0]
+                $exe = $f.Name -replace '-[0-9A-F]{8}\.pf$', ''
+                $paths = @($names | ForEach-Object { $_ -replace '^\\VOLUME\{[^}]+\}', $env:SystemDrive })
+                $self = $paths | Where-Object { [IO.Path]::GetFileName($_) -eq $exe } | Select-Object -First 1
+                if ($self -and $lastRun -gt $now.AddDays(-7) -and (Test-UserProgramPath $self) -and -not (Test-Path -LiteralPath $self) -and $gone -lt 15) {
+                    $gone++; & $add (Get-GoneLevel $self) 'Prefetch' ('{0} ran {1} time(s), last {2}, and the file is GONE now.' -f $self, $rc, $lastRun.ToString($fmt))
+                }
+                if ($exe -notmatch '^(JAVAW|JAVA)\.EXE$') { continue }
+                $javaRuns += ('{0}: {1} runs, last {2}' -f $f.Name, $rc, $(if ($lastRun) { $lastRun.ToString($fmt) } else { '-' }))
+                foreach ($p in $paths) {
+                    if ($p -notmatch '(?i)\.(jar|dll|exe)$') { continue }
+                    $file = [IO.Path]::GetFileName($p)
+                    $hit = Get-ToolLevel $file
+                    if ($hit) { & $add 'FLAGGED' 'Prefetch' ("Java loaded {0} (matches '{1}'), last Java run {2}." -f $p, $hit[1], $lastRun.ToString($fmt)); continue }
+                    if ($file -match $native) { continue }
+                    if ($p -match '(?i)\\(downloads|desktop)\\') { & $add 'FLAGGED' 'Prefetch' ("Java loaded a file straight from Downloads / Desktop: {0} (last Java run {1})." -f $p, $lastRun.ToString($fmt)) }
+                    elseif ($p -match '(?i)\\temp\\' -and $p -match '(?i)\.jar$') { & $add 'WARNING' 'Prefetch' "Java loaded a jar from Temp: $p" }
+                    elseif ($p -match '(?i)\.jar$' -and $p -notmatch '(?i)\\(libraries|offline|runtime|jre|versions|cache|multiver|natives)\\' -and $jgone -lt 15 -and -not (Test-Path -LiteralPath $p)) {
+                        $jgone++; & $add 'WARNING' 'Prefetch' ('Java loaded {0}, the file is GONE now.' -f $p)
+                    }
+                }
+            }
+            & $add 'INFO' 'Prefetch' ("Read inside $parsed Prefetch files. Java: " + $(if ($javaRuns) { $javaRuns -join '; ' } else { 'no Java Prefetch file' }))
+        } else { & $add 'INFO' 'Prefetch' 'Checking if the Prefetch was emptied needs administrator rights.' }
+    }
+
+    # ---- 6. program-run traces: UserAssist, BAM, MuiCache (also show programs that ran and were deleted)
+    & $try 'Program traces' {
+        $adv = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced' -ErrorAction SilentlyContinue
+        if ($adv.Start_TrackProgs -eq 0) { & $add 'WARNING' 'Program traces' 'Windows is told not to remember started programs (Start_TrackProgs = 0).' }
+        if ($adv.Start_TrackDocs -eq 0) { & $add 'WARNING' 'Program traces' 'Windows is told not to remember opened files (Start_TrackDocs = 0).' }
+        $kf = @{
+            '{F38BF404-1D43-42F2-9305-67DE0B28FC23}' = $env:WINDIR; '{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}' = "$env:WINDIR\System32"
+            '{D65231B0-B2F1-4857-A4CE-A8E7C6EA7D27}' = "$env:WINDIR\SysWOW64"; '{6D809377-6AF0-444B-8957-A3773F02200E}' = $env:ProgramFiles
+            '{7C5A40EF-A0FB-4BFC-874A-C0F2E0B9FA8E}' = ${env:ProgramFiles(x86)}; '{374DE290-123F-4565-9164-39C4925E467B}' = "$env:USERPROFILE\Downloads"
+            '{B4BFCC3A-DB2C-424C-B029-7FE99A87C641}' = [Environment]::GetFolderPath('Desktop'); '{FDD39AD0-238F-46AF-ADB4-6C85480369C7}' = [Environment]::GetFolderPath('MyDocuments')
+            '{F1B32785-6FBA-4FCF-9D55-7B8E7F157091}' = $env:LOCALAPPDATA; '{3EB685DB-65F9-4CF6-A03A-E3EF65729F3D}' = $env:APPDATA
+            '{5E6C858F-0E22-4760-9AFE-EA3317B67173}' = $env:USERPROFILE; '{0762D272-C50A-4BB0-A382-697DCD729B80}' = (Split-Path $env:USERPROFILE)
+        }
+        $seen = @{}
+        $report = {
+            param($src, [string]$path, $when)
+            $file = ($path -split '[\\/]')[-1]
+            $key = $src + '|' + $path.ToLowerInvariant(); if ($seen[$key]) { return }; $seen[$key] = 1
+            $whenTxt = if ($when) { ', last run ' + $when.ToString($fmt) } else { '' }
+            $hit = Get-ToolLevel $file
+            if ($hit) { & $add $hit[0] 'Program traces' ("{0}: {1}{2} (matches '{3}')" -f $src, $path, $whenTxt, $hit[1]); return }
+            if ($when -and $when -gt $now.AddDays(-7) -and (Test-UserProgramPath $path) -and -not (Test-Path -LiteralPath $path)) {
+                & $add (Get-GoneLevel $path) 'Program traces' ('{0}: {1} ran {2} and the file is GONE now. Ask what it was.' -f $src, $path, (& $ago $when))
+            }
+        }
+        # UserAssist: programs started from Explorer / Start, with time, readable without admin
+        $ua = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist'
+        $uaCount = 0
+        foreach ($k in @(Get-ChildItem $ua -ErrorAction SilentlyContinue)) {
+            $ck = Get-Item (Join-Path $k.PSPath 'Count') -ErrorAction SilentlyContinue
+            if (-not $ck) { continue }
+            foreach ($vn in $ck.GetValueNames()) {
+                $name = ConvertFrom-Rot13 $vn
+                if ($name -match '^UEME_') { continue }
+                $uaCount++
+                $data = $ck.GetValue($vn)
+                $when = $null
+                if ($data -is [byte[]] -and $data.Length -ge 68) { $ft = [BitConverter]::ToInt64($data, 60); if ($ft -gt 0) { try { $when = [DateTime]::FromFileTime($ft) } catch { } } }
+                if ($name -match '^(\{[0-9A-Fa-f-]{36}\})(.*)$' -and $kf[$Matches[1].ToUpperInvariant()]) { $name = $kf[$Matches[1].ToUpperInvariant()] + $Matches[2] }
+                & $report 'UserAssist' $name $when
+            }
+        }
+        if ($uaCount -lt 10 -and $adv.Start_TrackProgs -ne 0) { & $add 'WARNING' 'Program traces' "UserAssist (programs started from Explorer) has only $uaCount entries - it was probably cleared." }
+        else { & $add 'INFO' 'Program traces' "Checked $uaCount UserAssist entries (programs started from Explorer / Start)." }
+
+        # MuiCache: every program that ever showed a window, no time
+        $mui = Get-Item 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\MuiCache' -ErrorAction SilentlyContinue
+        if ($mui) { foreach ($vn in $mui.GetValueNames()) { if ($vn -match '^(.+?)\.(FriendlyAppName|ApplicationCompany)$') { & $report 'MuiCache' $Matches[1] $null } } }
+
+        # Shimcache: programs Windows has seen, newest first (saved at shutdown), readable without admin
+        try {
+            $b = (Get-ItemProperty 'HKLM:\SYSTEM\CurrentControlSet\Control\Session Manager\AppCompatCache' -ErrorAction Stop).AppCompatCache
+            $off = [BitConverter]::ToInt32($b, 0); $i = 0; $sgone = 0
+            while ($off + 14 -lt $b.Length -and [Text.Encoding]::ASCII.GetString($b, $off, 4) -eq '10ts') {
+                $size = [BitConverter]::ToInt32($b, $off + 8); $pl = [BitConverter]::ToUInt16($b, $off + 12)
+                $path = [Text.Encoding]::Unicode.GetString($b, $off + 14, $pl)
+                $i++
+                & $report 'Shimcache' $path $null
+                if ($i -le 60 -and $sgone -lt 10 -and (Test-UserProgramPath $path) -and -not (Test-Path -LiteralPath $path)) {
+                    $sgone++; & $add (Get-GoneLevel $path) 'Program traces' ('Shimcache (#{0} of the most recent programs): {1} is GONE now.' -f $i, $path)
+                }
+                $off += 12 + $size
+            }
+            & $add 'INFO' 'Program traces' "Checked $i Shimcache entries (programs Windows has seen)."
+        } catch { & $add 'INFO' 'Program traces' ('Shimcache not readable: ' + $_.Exception.Message) }
+
+        # BAM: every started program with time (admin)
+        if ($admin) {
+            $dev = @{}
+            foreach ($d in [IO.DriveInfo]::GetDrives()) {
+                $sb = New-Object Text.StringBuilder 260
+                if ([CsDos]::QueryDosDevice($d.Name.TrimEnd('\'), $sb, 260)) { $dev[$sb.ToString()] = $d.Name.TrimEnd('\') }
+            }
+            $bamRoot = 'HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings'
+            $bamCount = 0
+            foreach ($u in @(Get-ChildItem $bamRoot -ErrorAction Stop)) {
+                $key = Get-Item $u.PSPath
+                foreach ($vn in $key.GetValueNames()) {
+                    if ($vn -notmatch '^\\Device\\') { continue }
+                    $bamCount++
+                    $path = $vn
+                    foreach ($dk in $dev.Keys) { if ($vn.StartsWith($dk + '\', [StringComparison]::OrdinalIgnoreCase)) { $path = $dev[$dk] + $vn.Substring($dk.Length); break } }
+                    $data = $key.GetValue($vn); $when = $null
+                    if ($data -is [byte[]] -and $data.Length -ge 8) { try { $when = [DateTime]::FromFileTime([BitConverter]::ToInt64($data, 0)) } catch { } }
+                    & $report 'BAM' $path $when
+                }
+            }
+            if ($bamCount -lt 5) { & $add 'FLAGGED' 'Program traces' "BAM (log of started programs) has only $bamCount entries - it was cleared." }
+            else { & $add 'INFO' 'Program traces' "Checked $bamCount BAM entries (all started programs)." }
+        } else { & $add 'INFO' 'Program traces' 'BAM (log of every started program, even deleted ones) needs administrator rights.' }
+    }
+
+    # ---- 6b. Windows Defender: detections, protection switched off, exclusions added (hide cheat files from scans)
+    & $try 'Defender' {
+        $log = 'Microsoft-Windows-Windows Defender/Operational'
+        $since = $now.AddDays(-30)
+        $seenD = @{}
+        foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = $log; Id = 1116, 1117; StartTime = $since } -ErrorAction SilentlyContinue)) {
+            $m = [string]$e.Message
+            $name = if ($m -match '(?m)^\s*Name:\s*(.+?)\s*$') { $Matches[1] } else { '?' }
+            $path = if ($m -match '(?m)^\s*Path:\s*(.+?)\s*$') { $Matches[1] -replace '^\w+:_', '' } else { '' }
+            $path = ($path -split ';')[0].Trim()
+            if ($seenD["$name|$path"]) { continue }; $seenD["$name|$path"] = 1
+            if ($path -match '(?i)sstool|ss-tool|modanalyzer|screenshare|clientsfucker|echo\.ac|paladin|avenge|redlotus|cheat-?scanner|liquid-?ss') {
+                & $add 'INFO' 'Defender' ('Defender flagged a screenshare tool as {0} on {1} (common false alarm for these tools): {2}' -f $name, $e.TimeCreated.ToString($fmt), $path); continue
+            }
+            $l = if ($name -match '(?i)hacktool|cheat|gametrainer|injector|trainer' -or (Get-ToolLevel (($path -split '\s')[0] -split '[\\/]')[-1]) -or $path -match '(?i)\.jar|minecraft|lunar|javaw') { 'FLAGGED' } else { 'WARNING' }
+            & $add $l 'Defender' ('Defender found {0} on {1} ({2}): {3}' -f $name, $e.TimeCreated.ToString($fmt), (& $ago $e.TimeCreated), $path)
+        }
+        foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = $log; Id = 5001, 5010, 5012; StartTime = $since } -ErrorAction SilentlyContinue)) {
+            & $add 'WARNING' 'Defender' ('Defender protection was switched OFF at {0} ({1}): {2}' -f $e.TimeCreated.ToString($fmt), (& $ago $e.TimeCreated), ([string]$e.Message -split "`n")[0].Trim())
+        }
+        # exclusions, grouped per minute (an installer adds several at once)
+        $groups = [ordered]@{}
+        foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = $log; Id = 5007; StartTime = $since } -ErrorAction SilentlyContinue)) {
+            foreach ($mm in [regex]::Matches([string]$e.Message, 'New value:\s*HKLM\\SOFTWARE\\Microsoft\\Windows Defender\\Exclusions\\(\w+)\\(.+?)\s*=\s*0x0')) {
+                $kind = $mm.Groups[1].Value; $val = $mm.Groups[2].Value
+                if ($seenD["x|$kind|$val"]) { continue }; $seenD["x|$kind|$val"] = 1
+                $isFile = $kind -eq 'Paths' -and $val -match '\.[A-Za-z0-9]{2,4}$'
+                # dangerous: Java / Minecraft, whole drives, whole Downloads / Desktop / Temp / AppData folders, jar / dll / exe as a type, cheat names
+                $risky = $val -match '(?i)javaw|java\.exe|\.minecraft|lunarclient|\.lunar|feather|badlion|labymod|\.jar$|^[a-z]:\\?$' -or
+                         ($kind -eq 'Extensions' -and $val -match '^\.?(jar|dll|exe|bat|ahk)$') -or
+                         (-not $isFile -and $val -match '(?i)\\(downloads|desktop|temp|appdata|appdata\\(local|roaming)|documents)\\?$') -or
+                         ((Get-ToolLevel (($val -split '\\')[-1])) -ne $null)
+                $g = $e.TimeCreated.ToString($fmt)
+                if (-not $groups.Contains($g)) { $groups[$g] = @{ Time = $e.TimeCreated; Items = New-Object System.Collections.Generic.List[string]; Risky = $false } }
+                $groups[$g].Items.Add("$kind $val"); if ($risky) { $groups[$g].Risky = $true }
+            }
+        }
+        foreach ($g in $groups.Values) {
+            $l = if ($g.Risky) { 'FLAGGED' } else { 'WARNING' }
+            $shown = @($g.Items | Select-Object -First 6); $more = if ($g.Items.Count -gt 6) { " (+$($g.Items.Count - 6) more)" } else { '' }
+            & $add $l 'Defender' ('{0} Defender exclusion(s) added at {1} ({2}) - not scanned anymore: {3}{4}' -f $g.Items.Count, $g.Time.ToString($fmt), (& $ago $g.Time), ($shown -join '; '), $more)
+        }
+        if ($admin) {
+            try {
+                $pref = Get-MpPreference -ErrorAction Stop
+                foreach ($x in @($pref.ExclusionPath) + @($pref.ExclusionProcess) + @($pref.ExclusionExtension)) {
+                    if (-not $x -or $seenD["now|$x"]) { continue }; $seenD["now|$x"] = 1
+                    & $add 'INFO' 'Defender' "Current Defender exclusion: $x"
+                }
+            } catch { }
+        }
+        & $add 'INFO' 'Defender' 'Checked Defender detections, switched-off protection and new exclusions of the last 30 days.'
+    }
+
+    # ---- 7. recently opened files, including files that were deleted afterwards
+    & $try 'Recent files' {
+        $sh = New-Object -ComObject WScript.Shell
+        $n = 0
+        $shown = @{}
+        foreach ($l in @(Get-ChildItem (Join-Path $env:APPDATA 'Microsoft\Windows\Recent') -Filter *.lnk -ErrorAction SilentlyContinue)) {
+            $t = try { $sh.CreateShortcut($l.FullName).TargetPath } catch { '' }
+            if (-not $t) { continue }
+            $n++
+            $hit = Get-ToolLevel ([IO.Path]::GetFileName($t))
+            if ($hit) { $shown[[IO.Path]::GetFileName($t).ToLowerInvariant()] = 1; & $add $hit[0] 'Recent files' ("Opened {0} on {1} (matches '{2}')" -f $t, $l.LastWriteTime.ToString($fmt), $hit[1]); continue }
+            if ($t -match '(?i)\.(jar|exe|dll|ahk|bat)$' -and $l.LastWriteTime -gt $now.AddDays(-7) -and -not (Test-Path -LiteralPath $t)) {
+                & $add 'WARNING' 'Recent files' ('Opened {0} {1}, the file is GONE now.' -f $t, (& $ago $l.LastWriteTime))
+            }
+        }
+        $rd = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RecentDocs'
+        $jars = New-Object System.Collections.Generic.List[string]
+        foreach ($ext in '.jar', '.exe', '.dll', '.ahk', '.zip', '.rar', '.7z') {
+            $k = Get-Item (Join-Path $rd $ext) -ErrorAction SilentlyContinue
+            if (-not $k) { continue }
+            foreach ($vn in $k.GetValueNames()) {
+                $b = $k.GetValue($vn)
+                if ($vn -eq 'MRUListEx' -or -not ($b -is [byte[]])) { continue }
+                $name = [Text.Encoding]::Unicode.GetString($b); $z = $name.IndexOf([char]0); if ($z -ge 0) { $name = $name.Substring(0, $z) }
+                $hit = Get-ToolLevel $name
+                if ($hit) { if (-not $shown[$name.ToLowerInvariant()]) { & $add $hit[0] 'Recent files' ("Recently opened: {0} (matches '{1}')" -f $name, $hit[1]) } }
+                elseif ($ext -eq '.jar') { $jars.Add($name) }
+            }
+        }
+        if ($jars.Count) { & $add 'INFO' 'Recent files' ('Jar files opened by hand: ' + (($jars | Select-Object -First 12) -join ', ')) }
+        & $add 'INFO' 'Recent files' "Checked $n recently opened files."
+    }
+
+    # ---- 8. commands typed to switch traces off (PowerShell history + PowerShell script log)
+    & $try 'Command history' {
+        $hist = Join-Path $env:APPDATA 'Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt'
+        if (Test-Path -LiteralPath $hist) {
+            $lines = [IO.File]::ReadAllLines($hist)
+            foreach ($f in (Find-BypassCommands $lines 'PowerShell history')) { $out.Add($f) }
+            & $add 'INFO' 'Command history' ('PowerShell history: {0} commands, last change {1}.' -f $lines.Count, (Get-Item -LiteralPath $hist).LastWriteTime.ToString($fmt))
+        } else { & $add 'INFO' 'Command history' 'No PowerShell history file (never used, or deleted).' }
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-PowerShell/Operational'; Id = 4104; StartTime = $now.AddDays(-7) } -MaxEvents 3000 -ErrorAction SilentlyContinue)
+        # big scripts are logged in several parts with one id: skip every part of this tool's own code
+        $own = @{}
+        foreach ($e in $ev) {
+            $sbText = [string]$e.Properties[2].Value; $sbPath = [string]$e.Properties[4].Value
+            if ($sbPath -match '(?i)cheatscanner' -or $sbText.Contains('MCSCANNER-RULES') -or $sbText.Contains('Find-BypassCommands') -or $sbText.Contains('Minecraft Cheat Scanner') -or $sbText.Contains('Liquid SS Tool')) { $own[[string]$e.Properties[3].Value] = 1 }
+        }
+        $hits = 0
+        foreach ($e in $ev) {
+            $sbText = [string]$e.Properties[2].Value
+            if (-not $sbText -or $own[[string]$e.Properties[3].Value]) { continue }
+            foreach ($f in (Find-BypassCommands ($sbText -split "`r?`n") ('PowerShell script log ' + $e.TimeCreated.ToString($fmt)))) {
+                if (++$hits -gt 15) { break }
+                $out.Add($f)
+            }
+        }
+    }
+
+    # ---- 9. hidden or disguised jars in Minecraft folders, and where each mod came from
+    & $try 'Hidden files' {
+        $known = '(?i)(^|\.)(modrinth\.com|curseforge\.com|forgecdn\.net|github\.com|githubusercontent\.com|optifine\.net|fabricmc\.net|minecraft\.net|mojang\.com|lunarclientcdn\.com|lunarclient\.com|feathermc\.com|labymod\.net|quiltmc\.org|neoforged\.net|minecraftforge\.net|planetminecraft\.com|google\.com|mediafire\.com)$'
+        $okStreams = '^(:\$DATA|Zone\.Identifier|SmartScreen|ms-properties|com\.dropbox\..*|OECustomProperty|encryptable|AFP_AfpInfo|Afp_Resource)$'
+        $recent = 0
+        foreach ($fo in (Find-ModFolders)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $fo.Path -File -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue)) {
+                $isJar = $f.Extension -in '.jar', '.zip', '.disabled' -or $f.Name -match '\.jar\.'
+                if (-not $isJar -and $f.Length -gt 100) {
+                    $head = New-Object byte[] 4
+                    try { $fs = [IO.File]::OpenRead($f.FullName); [void]$fs.Read($head, 0, 4); $fs.Close() } catch { continue }
+                    if ($head[0] -eq 0x50 -and $head[1] -eq 0x4B -and $head[2] -eq 3 -and $head[3] -eq 4) {
+                        & $add 'WARNING' 'Hidden files' ('{0} is really a jar/zip with a fake "{1}" ending (hidden mod?).' -f $f.FullName, $f.Extension)
+                    }
+                    continue
+                }
+                if (-not $isJar) { continue }
+                if ($f.Attributes -band ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System)) { & $add 'WARNING' 'Hidden files' ('{0} is a HIDDEN file.' -f $f.FullName) }
+                foreach ($st in @(Get-Item -LiteralPath $f.FullName -Stream * -ErrorAction SilentlyContinue)) {
+                    if ($st.Stream -match $okStreams) { continue }
+                    $l = if ($st.Length -gt 4096) { 'FLAGGED' } else { 'WARNING' }
+                    & $add $l 'Hidden files' ('{0} has a hidden data stream "{1}" ({2} bytes) - a way to hide a second file inside.' -f $f.FullName, $st.Stream, $st.Length)
+                }
+                $zone = Get-Content -LiteralPath $f.FullName -Stream Zone.Identifier -ErrorAction SilentlyContinue
+                if ($zone) {
+                    $url = (($zone | Where-Object { $_ -match '^(HostUrl|ReferrerUrl)=' }) -replace '^\w+=', '' -replace '[\x00\s]+$', '') | Select-Object -First 1
+                    if ($url) {
+                        $hostName = try { ([Uri]$url).Host } catch { '' }
+                        $hit = Get-ToolLevel $url
+                        if ($hit) { & $add 'FLAGGED' 'Hidden files' ("{0} was downloaded from {1} (matches '{2}')" -f $f.Name, $url, $hit[1]) }
+                        elseif ($hostName -match 'discord') { & $add 'WARNING' 'Hidden files' ('{0} was sent over Discord ({1}) - private cheats are often shared this way.' -f $f.Name, $hostName) }
+                        elseif ($hostName -and $hostName -notmatch $known) { & $add 'WARNING' 'Hidden files' ('{0} was downloaded from an unusual site: {1}' -f $f.Name, $hostName) }
+                    }
+                }
+                if ($fo.Path -notmatch '(?i)\\\.lunarclient\\' -and $f.LastWriteTime -gt $now.AddHours(-2) -and $recent -lt 10) {
+                    $recent++
+                    & $add 'WARNING' 'Hidden files' ('{0} was changed {1}. Mods swapped right before a screenshare are suspicious.' -f $f.FullName, (& $ago $f.LastWriteTime))
+                }
+            }
+        }
+    }
+
+    # ---- 10. loose jars outside the Minecraft folders (clients kept in Downloads / Desktop / Temp / USB)
+    & $try 'Loose jars' {
+        $places = @(
+            @{ P = Join-Path $env:USERPROFILE 'Downloads'; D = 2 }, @{ P = [Environment]::GetFolderPath('Desktop'); D = 1 },
+            @{ P = [Environment]::GetFolderPath('MyDocuments'); D = 1 }, @{ P = $env:TEMP; D = 1 },
+            @{ P = $env:APPDATA; D = 0 }, @{ P = $env:LOCALAPPDATA; D = 0 }, @{ P = $env:USERPROFILE; D = 0 }
+        )
+        foreach ($d in @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2')) {
+            & $add 'WARNING' 'USB' ('Removable drive {0} ({1}) is connected - cheats can run straight from a USB stick. Its jars are scanned below.' -f $d.DeviceID, $d.VolumeName)
+            $places += @{ P = $d.DeviceID + '\'; D = 2 }
+        }
+        $jars = New-Object System.Collections.Generic.List[string]
+        foreach ($pl in $places) {
+            if (-not $pl.P -or -not (Test-Path -LiteralPath $pl.P)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $pl.P -File -Recurse -Depth $pl.D -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -eq '.jar' -and $_.Length -lt 150MB })) {
+                if ($f.FullName -match '(?i)\\(\.minecraft|\.lunarclient|\.feather|curseforge|modrinthapp|prismlauncher|\.tlauncher|\.technic)\\') { continue }
+                if ($jars.Count -lt 300 -and -not $jars.Contains($f.FullName)) { $jars.Add($f.FullName) }
+            }
+        }
+        if ($jars.Count) {
+            [JarScanner]::StrongNames = [string[]]$Script:StrongModules
+            $scans = [JarScanner]::ScanMany([string[]]$jars, $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators)
+            for ($i = 0; $i -lt $jars.Count; $i++) {
+                $r = Test-ModJar $jars[$i] $scans[$i]
+                $zone = Get-Content -LiteralPath $jars[$i] -Stream Zone.Identifier -ErrorAction SilentlyContinue
+                $url = (($zone | Where-Object { $_ -match '^(HostUrl|ReferrerUrl)=https?:' }) -replace '^\w+=', '' -replace '[\x00\s]+$', '') | Select-Object -First 1
+                $urlHit = if ($url) { Get-ToolLevel $url } else { $null }
+                $from = if ($url) { ' Downloaded from ' + $url.Trim() + '.' } else { '' }
+                if ($urlHit) { & $add 'FLAGGED' 'Loose jars' ("{0} was downloaded from {1} (matches '{2}'). {3}" -f $r.Path, $url.Trim(), $urlHit[1], (($r.Reasons | Select-Object -First 2) -join ' / ')); continue }
+                if ($r.Verdict -eq 'CLEAN') { continue }
+                $l = if ($r.Verdict -eq 'FLAGGED') { 'FLAGGED' } else { 'WARNING' }
+                & $add $l 'Loose jars' ('{0}: {1}{2}' -f $r.Path, (($r.Reasons | Select-Object -First 2) -join ' / '), $from)
+            }
+        }
+        & $add 'INFO' 'Loose jars' "Scanned $($jars.Count) jar files outside the Minecraft folders (Downloads, Desktop, Documents, Temp, AppData, USB)."
+        try {
+            $usb = @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Enum\USBSTOR' -ErrorAction Stop | ForEach-Object { $_.PSChildName -replace '^Disk&Ven_', '' -replace '&Prod_', ' ' -replace '&Rev_.*$', '' -replace '_', ' ' })
+            if ($usb.Count) { & $add 'INFO' 'USB' ('USB drives used on this PC before: ' + (($usb | Select-Object -First 10) -join ', ')) }
+        } catch { }
+    }
+
+    # ---- 11. Minecraft logs that mention a cheat client
+    & $try 'Minecraft logs' {
+        $sigs = @($Script:Clients + $Script:StrongModules | ForEach-Object { [regex]::Escape($_) }) -join '|'
+        $rx = New-Object Text.RegularExpressions.Regex ("(?i)\b($sigs)\b|-javaagent|picked up \w*java\w*_options", 'Compiled')
+        $roots = "$env:APPDATA\.minecraft\logs", "$env:USERPROFILE\.lunarclient\logs", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs", "$env:APPDATA\PrismLauncher\logs", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\ModrinthApp\profiles", "$env:APPDATA\badlion client\logs"
+        $files = @(foreach ($r in $roots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -Include *.log, *.log.gz, *.txt -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $now.AddDays(-14) -and $_.Length -lt 40MB } } })
+        $hitFiles = 0
+        foreach ($f in $files) {
+            $text = try {
+                if ($f.Extension -eq '.gz') {
+                    $fs = [IO.File]::OpenRead($f.FullName); $gz = New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress)
+                    $sr = New-Object IO.StreamReader($gz); $t = $sr.ReadToEnd(); $sr.Close(); $t
+                } else {
+                    $fs = New-Object IO.FileStream($f.FullName, 'Open', 'Read', 'ReadWrite'); $sr = New-Object IO.StreamReader($fs); $t = $sr.ReadToEnd(); $sr.Close(); $t
+                }
+            } catch { '' }
+            if (-not $text -or -not $rx.IsMatch($text)) { continue }
+            $found = @{}
+            foreach ($line in ($text -split "`r?`n")) {
+                if ($line -match '\[CHAT\]|\bchat\b' -or -not $rx.IsMatch($line)) { continue }   # chat messages are other players talking
+                $w = $rx.Match($line).Value.ToLowerInvariant()
+                if (-not $found.ContainsKey($w)) { $found[$w] = $line.Trim() }
+            }
+            if (-not $found.Count) { continue }
+            $hitFiles++
+            $isClient = @($found.Keys | Where-Object { $_ -in $Script:Clients -or $_ -eq '-javaagent' -or $_ -like 'picked up*' }).Count
+            $l = if ($isClient) { 'FLAGGED' } else { 'WARNING' }
+            $sample = ($found.Values | Select-Object -First 2 | ForEach-Object { if ($_.Length -gt 140) { $_.Substring(0, 140) + ' …' } else { $_ } }) -join ' | '
+            & $add $l 'Minecraft logs' ('{0} ({1}) mentions {2}: {3}' -f $f.FullName, $f.LastWriteTime.ToString($fmt), (($found.Keys | Sort-Object) -join ', '), $sample)
+            if ($hitFiles -ge 10) { break }
+        }
+        & $add 'INFO' 'Minecraft logs' "Searched $($files.Count) Minecraft log files from the last 14 days."
+    }
+
+    # ---- 11b. Mod history: mods that were loaded in a recent game but are gone now (played with a cheat, deleted it before the check)
+    & $try 'Mod history' {
+        $norm = { param([string]$s) (($s -replace '(?i)\.disabled$', '' -replace '(?i)\.jar$', '').ToLowerInvariant() -replace '[^a-z0-9]', '') }
+        # everything that is in a mods folder now: file name, mod id and mod name
+        $cur = @{}
+        $modFiles = @(foreach ($fo in @(Find-ModFolders | Where-Object Kind -eq 'mods')) { Get-ChildItem -LiteralPath $fo.Path -Recurse -Depth 3 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.jar(\.disabled)?$' } })
+        foreach ($m in $modFiles) { $cur[(& $norm $m.Name)] = 1 }
+        if ($modFiles.Count) {
+            [JarScanner]::StrongNames = [string[]]$Script:StrongModules
+            foreach ($s in [JarScanner]::ScanMany([string[]]@($modFiles.FullName), $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators)) {
+                if ($s.ModId) { $cur[(& $norm $s.ModId)] = 1 }; if ($s.ModName) { $cur[(& $norm $s.ModName)] = 1 }
+                foreach ($nid in $s.NestedIds) { $cur[(& $norm $nid)] = 1 }
+            }
+        }
+        # name without its version: "sodium-fabric-0.5.8+mc1.20.1" -> "sodiumfabric", so an updated mod does not count as gone
+        $stem = { param([string]$s) & $norm (($s -replace '(?i)\.disabled$', '' -replace '(?i)\.jar$', '') -replace '[-_+ ]v?\d[\w.+-]*$', '') }
+        $isThere = { param([string]$n) $k = & $norm $n; $st = & $stem $n; if (-not $k) { return $true }; if ($cur.ContainsKey($k) -or $cur.ContainsKey($st)) { return $true }
+            foreach ($c in $cur.Keys) { foreach ($x in $k, $st) { if ($c.Length -ge 3 -and $x.Length -ge 3 -and ($c.StartsWith($x) -or ($x.Length -ge 5 -and $x.StartsWith($c) -and $c.Length -ge 5))) { return $true } } }; return $false }
+        $unlinked = @{}
+        $skip = '^(minecraft|java|fabricloader|fabric-loader|mixinextras|forge|neoforge|quilt_loader|lunar.*)$'
+        $gone = @{}   # name -> last time it was seen loaded / switched on
+        $note = { param($name, $when, $how) $k = & $norm $name; if ($name -match $skip -or (& $isThere $name)) { return }
+            if (-not $gone.ContainsKey($k) -or $gone[$k].When -lt $when) { $gone[$k] = @{ Name = $name; When = $when; How = $how } } }
+        $read = { param($f) try { if ($f.Extension -eq '.gz') { $fs = [IO.File]::OpenRead($f.FullName); $sr = New-Object IO.StreamReader((New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress))) }
+                                  else { $sr = New-Object IO.StreamReader((New-Object IO.FileStream($f.FullName, 'Open', 'Read', 'ReadWrite'))) }
+                                  $t = $sr.ReadToEnd(); $sr.Close(); $t } catch { '' } }
+        $since = $now.AddDays(-14); $nLaunch = 0
+
+        # Lunar: the launcher lists every enabled mod at each start, and logs every mod switched on/off or removed
+        $lunarLogs = @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.lunarclient\logs\launcher" -Filter 'main*.log' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since })
+        foreach ($f in $lunarLogs) {
+            foreach ($line in ((& $read $f) -split "`r?`n")) {
+                if ($line -notmatch '^\[(\d{4}-\d\d-\d\d \d\d:\d\d)') { continue }
+                $t = [datetime]::ParseExact($Matches[1], 'yyyy-MM-dd HH:mm', $null)
+                if ($t -lt $since) { continue }
+                if ($line -match '\]\s+\* (.+?) v(\S+): Enabled\s*$') { & $note $Matches[1] $t ('enabled in Lunar (v{0})' -f $Matches[2]) }
+                elseif ($line -match 'Toggled mod (.+?) for profile \S+ to (true|false)') {
+                    $mn = $Matches[1]; $on = $Matches[2] -eq 'true'
+                    if ($on) { & $note $mn $t 'switched on in Lunar' }
+                    elseif ($t -gt $now.AddHours(-24)) { & $add 'INFO' 'Mod history' ('Mod "{0}" was switched off in Lunar at {1} ({2}).' -f $mn, $t.ToString($fmt), (& $ago $t)) }
+                } elseif ($line -match 'Detected change \(event: unlink\) to (.+?\.(jar|disabled)) in profile') {
+                    $p = $Matches[1]
+                    $still = (Test-Path -LiteralPath $p) -or (Test-Path -LiteralPath ($p + '.disabled')) -or (Test-Path -LiteralPath ($p -replace '(?i)\.disabled$', ''))
+                    $leaf = Split-Path $p -Leaf
+                    if (-not $still -and -not (& $isThere $leaf)) {   # a newer version of the same mod is there: just an update
+                        $key = & $norm $leaf
+                        if (-not $unlinked.ContainsKey($key) -or $unlinked[$key].When -lt $t) { $unlinked[$key] = @{ Path = ($p -replace '(?i)\.disabled$', ''); When = $t } }
+                    }
+                } elseif ($line -match '\[Fabric\] \d+ mods resolve cleanly') { $nLaunch++ }
+            }
+        }
+        # Fabric / Quilt (vanilla launcher, Prism, MultiMC, Modrinth, CurseForge): "Loading 85 mods:" list in every game log
+        $fabricRoots = "$env:APPDATA\.minecraft\logs", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs"
+        $gameLogs = @(foreach ($r in $fabricRoots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 4 -File -Include *.log, *.log.gz -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since -and $_.Length -lt 40MB } } })
+        foreach ($f in $gameLogs) {
+            $lines = (& $read $f) -split "`r?`n"
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -notmatch 'Loading (\d+) mods:(.*)$') { continue }
+                $nLaunch++
+                if ($Matches[2].Trim()) { foreach ($m in ($Matches[2] -split ',\s*')) { if ($m -match '^([\w.-]+)@') { & $note $Matches[1] $f.LastWriteTime ('loaded by Fabric ({0})' -f $f.Name) } } ; continue }
+                for ($j = $i + 1; $j -lt $lines.Count; $j++) {
+                    if ($lines[$j] -match '^\s+- ([\w.-]+) (\S+)\s*$') { & $note $Matches[1] $f.LastWriteTime ('loaded by Fabric v{0} ({1})' -f $Matches[2], $f.Name) }
+                    elseif ($lines[$j] -notmatch '^\s+(\||\\--)') { break }   # nested mods (|-- / \--) are part of a mod that is still listed above
+                }
+            }
+        }
+        foreach ($u in ($unlinked.Values | Sort-Object { $_.When } -Descending | Select-Object -First 15)) {
+            $hit = Get-ToolLevel (Split-Path $u.Path -Leaf)
+            $lvl = if ($hit -and $hit[0] -eq 'FLAGGED') { 'FLAGGED' } else { 'WARNING' }
+            & $add $lvl 'Mod history' ('Mod file {0} was removed from the mods folder at {1} ({2}) and is gone now (deleted, moved or renamed).' -f $u.Path, $u.When.ToString($fmt), (& $ago $u.When))
+        }
+        foreach ($g in ($gone.Values | Where-Object { -not $unlinked.ContainsKey((& $norm $_.Name)) } | Sort-Object { $_.When } -Descending | Select-Object -First 15)) {
+            $hit = Get-ToolLevel $g.Name
+            $lvl = if ($hit -and $hit[0] -eq 'FLAGGED') { 'FLAGGED' } else { 'WARNING' }
+            & $add $lvl 'Mod history' ('Mod "{0}" was {1} at {2} ({3}) but is in no mods folder now - deleted or swapped out before the check?' -f $g.Name, $g.How, $g.When.ToString($fmt), (& $ago $g.When))
+        }
+        & $add 'INFO' 'Mod history' ('Compared {0} game starts from the last 14 days with the {1} mod files that are there now.' -f $nLaunch, $modFiles.Count)
+    }
+
+    # ---- 12. recycle bin emptied right before the check
+    & $try 'Recycle bin' {
+        $sid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $rb = Get-Item -LiteralPath ("$env:SystemDrive\`$Recycle.Bin\$sid") -Force -ErrorAction Stop
+        $items = @(Get-ChildItem -LiteralPath $rb.FullName -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -ne 'desktop.ini' })
+        if (-not $items.Count -and $rb.LastWriteTime -gt $now.AddHours(-3)) { & $add 'WARNING' 'Recycle bin' ('Recycle bin was emptied {0} ({1}).' -f (& $ago $rb.LastWriteTime), $rb.LastWriteTime.ToString($fmt)) }
+    }
+
+    if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Bypass' 'No signs that traces were switched off, cleared or hidden.' }
+    return , $out
+}
+
+# =====================================================================
+#  Console mode (for testing / quick checks)
+# =====================================================================
+if ($CliScan) {
+    foreach ($r in (Get-ModResults $CliScan)) {
+        '{0,-10} {1}' -f $r.Verdict, $r.Name
+        foreach ($why in $r.Reasons) { '           - ' + $why }
+    }
+    return
+}
+if ($CliProcess -or $CliPid) {
+    $targets = if ($CliPid) { @([pscustomobject]@{ Id = $CliPid; Name = (Get-Process -Id $CliPid).ProcessName }) } else { Get-JavaProcesses }
+    if (-not $targets) { 'No java/javaw process running.' }
+    foreach ($p in $targets) {
+        "== $($p.Name) (PID $($p.Id))"
+        foreach ($f in (Test-JavaProcess $p.Id $Deep.IsPresent)) { '{0,-8} {1}' -f $f.Level, $f.Text }
+    }
+    return
+}
+if ($CliSystem) {
+    foreach ($f in (Test-System)) { '{0,-8} {1,-13} {2}' -f $f.Level, $f.Area, $f.Text }
+    return
+}
+if ($CliAll) {
+    $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    "Liquid SS Tool - full console run, {0}, admin: {1}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm'), $isAdm
+    foreach ($part in @(@('SYSTEM', { Test-System }), @('HOW CODE GETS IN', { Test-Injection }), @('BYPASS CHECKS', { Test-Bypass }))) {
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        "`n===== $($part[0])"
+        try { foreach ($f in (& $part[1])) { '{0,-8} {1,-16} {2}' -f $f.Level, $f.Area, $f.Text } } catch { "ERROR    $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" }
+        "----- {0:n1} s" -f $sw.Elapsed.TotalSeconds
+    }
+    foreach ($p in (Get-JavaProcesses)) {
+        "`n===== PROCESS $($p.Name) (PID $($p.Id))"
+        foreach ($f in (Test-JavaProcess $p.Id $false)) { '{0,-8} {1}' -f $f.Level, $f.Text }
+    }
+    return
+}
+if ($CliInject) {
+    foreach ($f in (Test-Injection)) { '{0,-8} {1,-14} {2}' -f $f.Level, $f.Area, $f.Text }
+    return
+}
+if ($CliBypass) {
+    foreach ($f in (Test-Bypass)) { '{0,-8} {1,-16} {2}' -f $f.Level, $f.Area, $f.Text }
+    return
+}
+
+# =====================================================================
+#  GUI: a tiny local web server, opened as an app window
+# =====================================================================
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$token = [guid]::NewGuid().ToString('N')
+$Html = @'
+__HTML__
+'@
+$htmlFile = Join-Path $PSScriptRoot 'CheatScanner.html'
+if (Test-Path -LiteralPath $htmlFile) { $Html = [IO.File]::ReadAllText($htmlFile) }
+
+function ConvertTo-JsonBytes($obj) {
+    # an empty list arrives here as $null; send an empty JSON list instead of failing
+    $json = if ($null -eq $obj) { '[]' } else { ConvertTo-Json -InputObject $obj -Depth 8 -Compress }
+    [Text.Encoding]::UTF8.GetBytes($json)
+}
+
+function Select-Folder([string]$Start) {
+    Add-Type -AssemblyName System.Windows.Forms
+    $owner = New-Object Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false; Opacity = 0 }
+    $owner.Show(); $owner.Activate()
+    $d = New-Object Windows.Forms.FolderBrowserDialog
+    $d.Description = 'Choose a mods or versions folder'
+    if ($Start -and (Test-Path -LiteralPath $Start)) { $d.SelectedPath = $Start }
+    $res = $d.ShowDialog($owner)
+    $owner.Close()
+    if ($res -eq 'OK') { return $d.SelectedPath }
+    return $null
+}
+
+function Invoke-Api([string]$Method, [string]$Path, [string]$Body) {
+    $q = if ($Body) { $Body | ConvertFrom-Json } else { $null }
+    switch ($Path) {
+        '/api/info' { return @{ admin = $isAdmin; user = $env:USERNAME; defaultMods = (Join-Path $env:APPDATA '.minecraft\mods') } }
+        '/api/ping' { return @{ ok = $true } }
+        '/api/folders' { return @(Find-ModFolders) }
+        '/api/browse' { return @{ path = (Select-Folder $q.start) } }
+        '/api/mods' {
+            $paths = @($q.paths | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
+            if (-not $paths) { return @{ error = 'Folder not found.' } }
+            $res = foreach ($p in $paths) { Get-ModResults $p }
+            return @{ results = @($res) }
+        }
+        '/api/procs' { return @(Get-JavaProcesses) }
+        '/api/proc' { return @(Test-JavaProcess ([int]$q.pid) ([bool]$q.deep)) }
+        '/api/system' { return @(Test-System) }
+        '/api/bypass' { return @(Test-Bypass) }
+        '/api/inject' { return @(Test-Injection) }
+        '/api/elevate' {
+            Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`""
+            $Script:quit = $true
+            return @{ ok = $true }
+        }
+        '/api/quit' { $Script:quit = $true; return @{ ok = $true } }
+    }
+    return @{ error = 'unknown' }
+}
+
+function Send-Response($stream, [int]$code, [string]$type, [byte[]]$bytes) {
+    $status = @{ 200 = 'OK'; 403 = 'Forbidden'; 404 = 'Not Found'; 500 = 'Internal Server Error' }[$code]
+    $head = "HTTP/1.1 $code $status`r`nContent-Type: $type`r`nContent-Length: $($bytes.Length)`r`nCache-Control: no-store`r`nConnection: close`r`n`r`n"
+    $hb = [Text.Encoding]::ASCII.GetBytes($head)
+    $stream.Write($hb, 0, $hb.Length)
+    if ($bytes.Length) { $stream.Write($bytes, 0, $bytes.Length) }
+}
+
+function Receive-Request($client) {
+    $ns = $client.GetStream(); $ns.ReadTimeout = 10000
+    $buf = New-Object byte[] 65536; $ms = New-Object IO.MemoryStream; $end = -1
+    while ($end -lt 0) {
+        $n = $ns.Read($buf, 0, $buf.Length)
+        if ($n -le 0) { return $null }
+        $ms.Write($buf, 0, $n)
+        $end = $Latin1.GetString($ms.ToArray()).IndexOf("`r`n`r`n")
+        if ($ms.Length -gt 1MB) { return $null }
+    }
+    $all = $ms.ToArray()
+    $head = $Latin1.GetString($all, 0, $end)
+    $lines = $head -split "`r`n"
+    $parts = $lines[0] -split ' '
+    $headers = @{}
+    foreach ($l in $lines[1..($lines.Count - 1)]) { $i = $l.IndexOf(':'); if ($i -gt 0) { $headers[$l.Substring(0, $i).Trim().ToLower()] = $l.Substring($i + 1).Trim() } }
+    $len = [int]($headers['content-length'] | ForEach-Object { $_ })
+    $body = New-Object IO.MemoryStream
+    $body.Write($all, $end + 4, $all.Length - $end - 4)
+    while ($body.Length -lt $len) { $n = $ns.Read($buf, 0, $buf.Length); if ($n -le 0) { break }; $body.Write($buf, 0, $n) }
+    return @{ Stream = $ns; Method = $parts[0]; Path = ($parts[1] -split '\?')[0]; Headers = $headers; Body = [Text.Encoding]::UTF8.GetString($body.ToArray()) }
+}
+
+$listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $Port)
+$listener.Start()
+$Port = $listener.LocalEndpoint.Port
+$url = "http://127.0.0.1:$Port/?t=$token"
+Write-Host "Liquid SS Tool is running: $url"
+Write-Host 'Closing the window stops the tool.'
+if (-not $NoOpen) {
+    try { Start-Process msedge.exe "--app=$url --window-size=1280,880" } catch { Start-Process $url }
+    # hide this console window, the app window is the GUI
+    if (-not ('CsWin' -as [type])) { Add-Type 'using System; using System.Runtime.InteropServices; public static class CsWin { [DllImport("kernel32.dll")] public static extern IntPtr GetConsoleWindow(); [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); }' }
+    $con = [CsWin]::GetConsoleWindow(); if ($con -ne [IntPtr]::Zero) { [void][CsWin]::ShowWindow($con, 0) }
+}
+
+$Script:quit = $false
+$lastSeen = Get-Date; $everSeen = $false
+try {
+    while (-not $Script:quit) {
+        if (-not $listener.Pending()) {
+            $idle = ((Get-Date) - $lastSeen).TotalSeconds
+            if (($everSeen -and $idle -gt 20) -or (-not $everSeen -and $idle -gt 180)) { break }   # window closed
+            Start-Sleep -Milliseconds 40
+            continue
+        }
+        $client = $listener.AcceptTcpClient()
+        try {
+            $req = Receive-Request $client
+            if (-not $req) { continue }
+            if ($req.Path -eq '/') {
+                Send-Response $req.Stream 200 'text/html; charset=utf-8' ([Text.Encoding]::UTF8.GetBytes($Html.Replace('__TOKEN__', $token)))
+            } elseif ($req.Path.StartsWith('/api/')) {
+                if ($req.Headers['x-token'] -ne $token) { Send-Response $req.Stream 403 'application/json' ([Text.Encoding]::UTF8.GetBytes('{"error":"forbidden"}')); continue }
+                $everSeen = $true
+                try { $data = Invoke-Api $req.Method $req.Path $req.Body }
+                catch { $data = @{ error = $_.Exception.Message } }
+                Send-Response $req.Stream 200 'application/json; charset=utf-8' (ConvertTo-JsonBytes $data)
+            } else {
+                Send-Response $req.Stream 404 'text/plain' ([byte[]]@())
+            }
+        } catch {
+        } finally {
+            $client.Close()
+            $lastSeen = Get-Date
+        }
+    }
+} finally {
+    $listener.Stop()
+}

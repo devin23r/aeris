@@ -1,0 +1,95 @@
+# Liquid SS Tool
+
+Minecraft cheat scanner for screenshare staff.
+
+Screenshare tool for Minecraft FFA / PvP staff. It only reads, it never changes or deletes anything.
+A flag is a hint for a human to review, not proof.
+
+## Start
+
+**One command (for the person being checked):** open PowerShell **as administrator** and paste:
+
+```powershell
+irm https://raw.githubusercontent.com/devin23r/liquid-ss-tool/main/run.ps1 | iex
+```
+
+It downloads the newest `CheatScanner.ps1` and `CheatScanner.html` into `%TEMP%\LiquidSSTool` and starts the scanner. Nothing is installed. Windows Defender sometimes blocks `irm … | iex` commands in general (it did the same with other screenshare tools); then download the two files from this repository and start them by hand.
+
+**By hand:** keep `CheatScanner.ps1` and `CheatScanner.html` in the same folder, then run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\CheatScanner.ps1
+```
+
+The scanner opens as its own window. Closing the window stops the tool.
+Run PowerShell **as administrator** for full results (DLLs of the game, game memory, recently started programs), or press “Restart as admin” in the tool.
+
+## What it checks
+
+**1 · Mods & versions**
+- Finds Minecraft folders automatically: `.minecraft` (mods and versions), Lunar, Feather, CurseForge, Modrinth, Prism, TLauncher, Technic, LabyMod, Badlion.
+- Opens every jar and searches it for known hacked clients (Wurst, LiquidBounce, Meteor, Vape, Raven, Drip, Entropy …), the folder layout of cheat clients (`module/combat/…`), cheat module names (KillAura, AimAssist, TriggerBot, AutoClicker, W-Tap …), java agents / attach code, obfuscators (Allatori, Branchlock, Skidfuscator …), heavy obfuscation and random file names.
+- Minecraft game jars: Mojang's own code is skipped, but any code **added** to the game jar is flagged (OptiFine, Forge, Fabric and Mixin are allowed).
+- Common words like “reach”, “velocity” or “timer” only count next to strong evidence, so normal mods (Sodium, Iris, Voice Chat, Fabric API) stay clean.
+- **Jar-in-jar:** jars packed inside a mod (`META-INF/jars/…`) are opened and scanned too, so a cheat hidden inside a harmless-looking mod is found, and so is a java agent hidden in one.
+- **More clients:** 1.12–1.21 utility clients by their package paths (Wurst, LiquidBounce / FDP, Future, RusherHack, Phobos, Lambda, KAMI, TrollHack, ThunderHack, BleachHack, Coffee, Mio, Aoba, Shoreline, Argon, Nursultan, Expensive, Wexside, Akrien …) and 1.8.9 clients (Exhibition, Astolfo, Tenacity, Vestige, Opal, Raven B+/BS/XD, Drip Lite, Gothaj …).
+- Signatures are found with one Aho-Corasick pass per file, so hundreds of names cost almost nothing: about 80 mods take a few seconds.
+- **Current 1.20 / 1.21 ghost clients:** Prestige (also its cracked “Fate Injector” build), Grim Client, Voil, Apexx, Ghost Client, Scrim, by name, domain and mod id (e.g. `pisstige`), and their modules (AutoCrystal, AutoAnchor, AutoMace, BreachSwap, HitSelect, AntiMiss, Silent Aim, Panic Hide / Self Destruct) plus anticheat bypass modes (GrimDisabler, Polar / Vulcan / Intave bypass …). A jar with only these module class files and no client name is still flagged.
+- **Hiding tricks:** Zelix KlassMaster marker (`ZKM21.0.0`, used by Prestige), class names written with Greek / Cyrillic look-alike letters, class files with empty / invisible names, and an obfuscated jar that claims to be a famous open-source mod (e.g. a fake `lithium`). That last check also works offline.
+- **Modrinth check:** the SHA-1 of every mod is looked up on Modrinth (only the hash is sent, no file, no name). An exact official file is marked `✓ Modrinth` and only stays flagged with hard cheat evidence. A jar that claims to be a well-known mod (mod id like `sodium`, `dynamic_fps`) but is **not** the official file, or whose file name says one mod while the mod inside is another, is flagged as a disguise. Without internet this check is skipped.
+
+**2 · Minecraft process (javaw)**
+- Start command: `-javaagent`, `-agentpath`, changed boot classpath, started version.
+- DLLs inside the game: names of cheats/injectors, DLLs from Temp/Downloads/Desktop, unsigned DLLs. Minecraft's own natives and overlays (Discord, NVIDIA, OBS, Windhawk …) are ignored.
+- Optional deep memory scan for client strings (up to 1.5 GB / 60 s).
+
+**3 · System check**
+- Running autoclickers, injectors, macro tools, Cheat Engine, Process Hacker.
+- Suspicious files in Downloads, Desktop, Documents, Temp and AppData, and in the recycle bin.
+- Programs that were started recently (Windows Prefetch, needs admin).
+- Anti-cheats like EasyAntiCheat or BattlEye are not flagged.
+
+Section 2 also shows how code got into a **running** game: a Java agent attached at runtime (`instrument.dll` loaded without `-javaagent`), an open debugger (jdwp), agent or classpath jars that were deleted after the start (self-destruct), and every agent jar is opened and scanned.
+
+**4 · How code gets in**
+- Java options in Windows variables (`JAVA_TOOL_OPTIONS`, `_JAVA_OPTIONS`, `JDK_JAVA_OPTIONS`): added to every Java program.
+- Extra JVM arguments (`-javaagent`, `-agentpath`, `-Xbootclasspath`) in launcher and instance settings, Weave loader for Lunar.
+- Version files: custom main class, unknown tweaker, agents, libraries from unusual servers.
+- Java installations: jars in Java's auto-load folder (`lib/ext`), fake Windows DLLs next to `javaw.exe` (DLL hijack), changed core files.
+- AppInit_DLLs and Image File Execution Options for javaw.
+- Cracked paid cheats: trusted root certificates that can fake websites (`mitmproxy`, Fiddler, Burp … – the cracked Prestige injector installs one), and hosts-file entries that redirect a cheat's licence server (`api.prestigeclient.vip`), licence / auth hosts or Minecraft / launcher servers.
+- Jars that pretend to be a mod but are a java agent loader, with encrypted class blobs (how Doomsday-style clients work) are flagged in section 1.
+
+**5 · Bypass checks**
+- Trace services stopped, disabled or restarted: SysMain, PCA, DPS, Event Log, BAM driver; Explorer restarts.
+- Cleared event logs, start-type changes of those services, a recreated NTFS file journal, an emptied or switched-off Prefetch.
+- Bypass commands in the PowerShell history and PowerShell script log (stopping services, clearing logs, deleting the journal / Prefetch / BAM …).
+- Program traces (UserAssist, MuiCache, and BAM as admin): known tools, and programs that ran and are deleted now.
+- Recently opened files that are gone now, jars opened by hand.
+- Disguised jars (zip with a fake ending), hidden files, hidden data streams, where every mod was downloaded from (Discord, unknown sites, cheat sites), mods swapped right before the check.
+- Jars outside the Minecraft folders (Downloads, Desktop, Temp, AppData, USB sticks) are scanned like mods.
+- Minecraft logs mentioning cheat clients or `Picked up JAVA_TOOL_OPTIONS`, a fresh restart, an emptied recycle bin.
+- **Mod history:** Lunar logs every enabled mod at each start, every mod switched on / off and every file removed from the mods folder; Fabric logs `Loading N mods:` in every game log. Mods that were loaded in the last 14 days but are in no mods folder now, and mod files that were removed (not just updated to a newer version), are shown with the time.
+- Windows Defender: detections, real-time protection switched off, exclusions added (Java / Minecraft / Downloads / whole drives are FLAGGED). Known screenshare tools that Defender flags by mistake are shown as INFO.
+- Shimcache: programs Windows has seen, also ones that are gone now.
+- As admin: the NTFS file journal is read directly (jars and cheat files **deleted or renamed** in the last 7 days, deleted Prefetch files), and every Prefetch file is opened (programs that ran and were deleted, and **every jar / DLL that Java loaded**, even if it is gone now).
+- Section 2 also shows who started the game: cheat loaders start Minecraft themselves instead of the launcher.
+- Section 3 also checks autostart entries and scheduled tasks.
+- A disabled SysMain alone is only a WARNING: many “PC tweak” guides switch it off.
+
+**6 · Timeline**
+- Every finding with a time, sorted oldest first and grouped by day: cheat downloaded / opened / enabled (log lines use their own time), mod file changed, protection switched off, services disabled, files deleted. Optionally with info entries.
+
+“Save report” downloads an HTML summary of everything that was found, including the timeline.
+
+## Console mode
+
+```powershell
+.\CheatScanner.ps1 -CliScan "C:\path\to\mods"
+.\CheatScanner.ps1 -CliProcess            # all running java/javaw
+.\CheatScanner.ps1 -CliPid 1234 -Deep     # one process, with memory scan
+.\CheatScanner.ps1 -CliSystem
+.\CheatScanner.ps1 -CliInject             # how code gets in
+.\CheatScanner.ps1 -CliBypass             # bypass checks
+.\CheatScanner.ps1 -CliAll                # everything except the mod scan, as plain text
+```

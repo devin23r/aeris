@@ -1,0 +1,402 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Liquid SS Tool</title>
+<style>
+  :root { --bg: #0a1633; --card: rgba(20, 38, 80, 0.55); --line: rgba(156, 192, 255, 0.18); --text: #eef3ff; --sub: #9fb2d6; --accent: #6ca0ff; --ok: #7ee0a0; --warn: #f2d479; --bad: #ff6b81; }
+  * { box-sizing: border-box; }
+  html { scroll-behavior: smooth; }
+  body { margin: 0; min-height: 100vh; font: 15px/1.5 "Segoe UI Variable Text", "Segoe UI", sans-serif; color: var(--text);
+    background: radial-gradient(1200px 600px at 20% -10%, #1b3a7a 0%, transparent 60%), radial-gradient(900px 500px at 110% 10%, #2b1f6a 0%, transparent 55%), var(--bg); background-attachment: fixed; }
+  .wrap { max-width: 1240px; margin: 0 auto; padding: 28px 24px 80px; display: grid; grid-template-columns: 300px 1fr; gap: 24px; align-items: start; }
+  @media (max-width: 900px) { .wrap { grid-template-columns: 1fr; } aside { position: static !important; } }
+  aside { position: sticky; top: 24px; }
+  h1 { margin: 0 0 4px; font-size: 25px; font-weight: 700; }
+  .lead { margin: 0 0 18px; color: var(--sub); font-size: 13px; }
+  .panel, section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 22px; margin-bottom: 18px; backdrop-filter: blur(8px); }
+  h2 { margin: 0 0 4px; font-size: 18px; }
+  h3 { margin: 18px 0 8px; font-size: 13px; color: var(--sub); text-transform: uppercase; letter-spacing: 0.06em; }
+  .hint { margin: 0 0 14px; color: var(--sub); font-size: 13px; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
+  input[type=text] { flex: 1; min-width: 220px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: rgba(5, 12, 30, 0.6); color: var(--text); font: inherit; outline: none; }
+  input[type=text]:focus { border-color: var(--accent); }
+  button { padding: 10px 16px; border-radius: 10px; border: 0; background: var(--accent); color: #06122b; font: inherit; font-weight: 700; cursor: pointer; }
+  button:disabled { opacity: 0.5; cursor: default; }
+  .ghost { background: transparent; color: var(--text); border: 1px solid var(--line); font-weight: 600; }
+  .small { padding: 6px 12px; font-size: 13px; }
+  .wide { width: 100%; }
+  nav a { display: block; padding: 7px 10px; border-radius: 8px; color: var(--text); text-decoration: none; font-size: 14px; }
+  nav a:hover { background: rgba(108, 160, 255, 0.12); }
+  .score { display: flex; align-items: center; gap: 16px; }
+  .ring { --p: 0; width: 86px; height: 86px; border-radius: 50%; display: grid; place-items: center; flex: none;
+    background: conic-gradient(var(--c, var(--ok)) calc(var(--p) * 1%), rgba(255, 255, 255, 0.08) 0); }
+  .ring span { width: 68px; height: 68px; border-radius: 50%; background: #0d1c40; display: grid; place-items: center; font-size: 22px; font-weight: 800; }
+  .score b { display: block; font-size: 16px; }
+  .score small { color: var(--sub); }
+  .tips { margin: 14px 0 0; padding: 0; list-style: none; font-size: 13px; }
+  .tips li { padding: 7px 0 7px 22px; border-top: 1px solid var(--line); position: relative; word-break: break-word; }
+  .tips li::before { content: "●"; position: absolute; left: 4px; font-size: 10px; top: 10px; }
+  .tips li.FLAGGED::before { color: var(--bad); } .tips li.SUSPICIOUS::before, .tips li.WARNING::before { color: var(--warn); }
+  .banner { margin-bottom: 18px; padding: 12px 14px; border-radius: 12px; background: rgba(242, 212, 121, 0.1); border: 1px solid rgba(242, 212, 121, 0.4); font-size: 13px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 10px; }
+  .chip { display: inline-flex; align-items: center; gap: 7px; padding: 6px 11px; border-radius: 999px; border: 1px solid var(--line); font-size: 13px; cursor: pointer; max-width: 100%; }
+  .chip input { accent-color: var(--accent); }
+  .chip span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .chip small { color: var(--sub); }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(270px, 1fr)); gap: 10px; margin-top: 12px; }
+  .card { padding: 12px 14px; border-radius: 12px; border: 1px solid var(--line); background: rgba(5, 12, 30, 0.45); font-size: 14px; }
+  .card b { display: block; word-break: break-all; }
+  .card ul { margin: 6px 0 0; padding-left: 18px; color: var(--sub); font-size: 13px; }
+  .card small { color: var(--sub); word-break: break-all; }
+  .FLAGGED.card { border-color: rgba(255, 107, 129, 0.6); background: rgba(255, 107, 129, 0.08); }
+  .SUSPICIOUS.card, .WARNING.card { border-color: rgba(242, 212, 121, 0.5); background: rgba(242, 212, 121, 0.06); }
+  .CLEAN.card { border-color: rgba(126, 224, 160, 0.4); }
+  .tag { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; }
+  .FLAGGED .tag, .tag.FLAGGED { color: var(--bad); } .SUSPICIOUS .tag, .WARNING .tag, .tag.WARNING { color: var(--warn); }
+  .CLEAN .tag, .tag.CLEAN { color: var(--ok); } .INFO .tag, .tag.INFO { color: var(--sub); } .ERROR .tag { color: var(--bad); }
+  .only-bad .card.CLEAN, .only-bad .finding.INFO, .only-bad .finding.CLEAN { display: none; }
+  .finding { display: grid; grid-template-columns: 92px 120px 1fr; gap: 10px; padding: 8px 4px; border-top: 1px solid var(--line); font-size: 14px; word-break: break-word; }
+  .finding.noarea { grid-template-columns: 92px 1fr; }
+  .finding .area { color: var(--sub); font-size: 13px; }
+  .finding.time { grid-template-columns: 130px 92px 120px 1fr; }
+  .finding.time .when { font-variant-numeric: tabular-nums; font-weight: 600; }
+  .day { margin: 16px 0 2px; font-size: 13px; font-weight: 700; color: var(--accent); }
+  .tag.VERIFIED { color: var(--ok); margin-left: 6px; }
+  .status { margin-top: 12px; font-weight: 600; }
+  .muted { color: var(--sub); }
+  .spin { display: inline-block; width: 13px; height: 13px; border: 2px solid var(--sub); border-top-color: transparent; border-radius: 50%; animation: s 0.8s linear infinite; vertical-align: -2px; margin-right: 6px; }
+  @keyframes s { to { transform: rotate(360deg); } }
+  label.inline { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--sub); cursor: pointer; }
+  label.inline input { accent-color: var(--accent); }
+  .proc { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
+  .proc code { display: block; color: var(--sub); font-size: 12px; max-height: 3.2em; overflow: hidden; word-break: break-all; }
+  footer { color: var(--sub); font-size: 12px; text-align: center; grid-column: 1 / -1; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <aside>
+    <h1>Liquid SS Tool</h1>
+    <p class="lead">Minecraft screenshare tool for FFA / PvP staff. Only reads, never changes anything.</p>
+    <div class="panel">
+      <div class="score">
+        <div class="ring" id="ring"><span id="scoreNum">–</span></div>
+        <div><b id="scoreLabel">Nothing scanned yet</b><small id="scoreSub">Press “Scan everything”.</small></div>
+      </div>
+      <ul class="tips" id="tips"></ul>
+      <button class="wide" id="all" style="margin-top:14px">Scan everything</button>
+      <div class="row" style="margin-top:10px">
+        <button class="ghost small" id="report">Save report</button>
+        <button class="ghost small" id="quit">Quit</button>
+      </div>
+    </div>
+    <nav class="panel" style="padding:10px">
+      <a href="#s-mods">1 · Mods &amp; versions</a>
+      <a href="#s-proc">2 · Minecraft process</a>
+      <a href="#s-sys">3 · System check</a>
+      <a href="#s-inj">4 · How code gets in</a>
+      <a href="#s-byp">5 · Bypass checks</a>
+      <a href="#s-time">6 · Timeline</a>
+    </nav>
+  </aside>
+
+  <div>
+    <div class="banner" id="adminBanner" hidden>
+      <b>Not running as administrator.</b> The game memory, the Prefetch and BAM (every started program, even deleted ones) and the security log need admin rights.
+      <button class="small" id="elevate" style="margin-left:8px">Restart as admin</button>
+    </div>
+
+    <section id="s-mods">
+      <h2>1 · Mods &amp; versions</h2>
+      <p class="hint">Every jar is opened and searched: known hacked clients (Wurst, LiquidBounce, Meteor, Vape …), cheat modules (KillAura, Reach, Velocity, AutoClicker …), injection code (java agents, attach, Unsafe) and obfuscation. Hacked clients are often installed as a Minecraft <b>version</b>, so the versions folders are checked too.</p>
+      <div class="row">
+        <input id="path" type="text" placeholder="folder with .jar files">
+        <button class="ghost" id="browse">Browse…</button>
+        <button class="ghost" id="addPath">Add</button>
+      </div>
+      <div class="chips" id="folders"><span class="muted"><span class="spin"></span>Looking for Minecraft folders …</span></div>
+      <div class="row" style="margin-top:12px">
+        <button id="scanMods">Scan selected folders</button>
+        <label class="inline"><input type="checkbox" id="onlyBadMods"> only show flagged / suspicious</label>
+      </div>
+      <div id="modsOut"></div>
+    </section>
+
+    <section id="s-proc">
+      <h2>2 · Minecraft process (javaw)</h2>
+      <p class="hint">Checks the running game: java agents and injection flags in the start command, DLLs injected into the game (injectors), the started version, and optionally the game memory for client strings.</p>
+      <div class="row">
+        <button id="findProcs">Find Minecraft</button>
+        <label class="inline"><input type="checkbox" id="deep"> deep memory scan (slower, up to 1.5 GB / 60 s)</label>
+        <label class="inline"><input type="checkbox" id="onlyBadProc"> only show warnings</label>
+      </div>
+      <div id="procsOut"></div>
+      <div id="procOut"></div>
+    </section>
+
+    <section id="s-sys">
+      <h2>3 · System check</h2>
+      <p class="hint">Running autoclickers, injectors, macro tools and Cheat Engine; suspicious files in Downloads, Desktop, Documents, Temp and AppData; deleted files in the recycle bin; and (as admin) programs that were started recently, from the Windows Prefetch.</p>
+      <div class="row">
+        <button id="sysBtn">Run system check</button>
+        <label class="inline"><input type="checkbox" id="onlyBadSys"> only show warnings</label>
+      </div>
+      <div id="sysOut"></div>
+    </section>
+
+    <section id="s-inj">
+      <h2>4 · How code gets in</h2>
+      <p class="hint">Every way a cheat can get into the game without sitting in the mods folder: Java options in Windows variables (added to every Java program), JVM arguments in launcher settings, version files with a custom main class / tweaker / library server, jars in Java's auto-load folder, fake DLLs next to javaw.exe (DLL hijack), AppInit_DLLs and Image File Execution Options. A running game is checked in section 2 for agents attached at runtime and deleted agent jars.</p>
+      <div class="row">
+        <button id="injBtn">Check injection paths</button>
+        <label class="inline"><input type="checkbox" id="onlyBadInj"> only show warnings</label>
+      </div>
+      <div id="injOut"></div>
+    </section>
+
+    <section id="s-byp">
+      <h2>5 · Bypass checks</h2>
+      <p class="hint">Signs that traces were switched off, cleared or hidden before the screenshare: stopped or disabled trace services (SysMain, PCA, DPS, Event Log, BAM), cleared event logs, a recreated file journal and (as admin) jars / programs deleted or renamed in it, an emptied Prefetch and (as admin) every jar Java loaded, Defender detections, switched-off protection and new exclusions, Shimcache, bypass commands in the PowerShell history, programs that ran and were deleted, opened files that are gone now, disguised jars and hidden data streams, mod download sources, mods that were loaded in a recent game (Lunar / Fabric logs) but are gone now, mods removed from the mods folder, jars outside the Minecraft folders, USB sticks, Minecraft logs, a fresh restart and an emptied recycle bin.</p>
+      <div class="row">
+        <button id="bypBtn">Run bypass checks</button>
+        <label class="inline"><input type="checkbox" id="onlyBadByp"> only show warnings</label>
+      </div>
+      <div id="bypOut"></div>
+    </section>
+
+    <section id="s-time">
+      <h2>6 · Timeline</h2>
+      <p class="hint">Everything that was found, sorted by time: when a cheat was downloaded, opened, enabled, when protection was switched off and when traces were deleted. It fills in by itself after each scan. Ask about the order: a cheat used first and a bypass right after it tells the story.</p>
+      <div class="row">
+        <label class="inline"><input type="checkbox" id="timeInfo"> also show info entries with a time</label>
+      </div>
+      <div id="timeOut"><div class="status muted">Run a scan first.</div></div>
+    </section>
+  </div>
+  <footer>A flag is a hint for review, not proof. Look at the file before you ban someone.</footer>
+</div>
+
+<script>
+const T = '__TOKEN__';
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const arr = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
+const RANK = { FLAGGED: 3, ERROR: 3, SUSPICIOUS: 2, WARNING: 2, CLEAN: 1, INFO: 0 };
+const state = { mods: null, folders: [], procChecks: {}, system: null, inject: null, bypass: null };
+
+async function api(path, body) {
+  const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'X-Token': T, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
+  return r.json();
+}
+setInterval(() => api('/api/ping').catch(() => {}), 5000);
+
+// ======================= overall verdict
+function allFindings() {
+  const list = [];
+  for (const m of arr(state.mods)) if (m.Verdict !== 'CLEAN') {
+    const rs = arr(m.Reasons);
+    list.push({ level: m.Verdict, text: m.Name + ': ' + (rs.find((x) => !/^Minecraft game jar/.test(x)) || rs[0]) });
+  }
+  for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) if (RANK[f.Level] >= 2) list.push({ level: f.Level, text: 'PID ' + pid + ': ' + f.Text });
+  for (const k of ['system', 'inject', 'bypass']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2) list.push({ level: f.Level, text: f.Area + ': ' + f.Text });
+  return list.sort((a, b) => RANK[b.level] - RANK[a.level]);
+}
+function updateScore() {
+  const any = state.mods || Object.keys(state.procChecks).length || state.system || state.inject || state.bypass;
+  const list = allFindings();
+  const flagged = list.filter((f) => RANK[f.level] === 3).length, warn = list.filter((f) => RANK[f.level] === 2).length;
+  const ring = $('ring');
+  if (!any) return;
+  $('scoreNum').textContent = flagged || warn;
+  const [label, color, p] = flagged ? ['FLAGGED', 'var(--bad)', 100] : warn ? ['Needs a look', 'var(--warn)', 55] : ['CLEAN', 'var(--ok)', 100];
+  ring.style.setProperty('--c', color); ring.style.setProperty('--p', p);
+  $('scoreLabel').textContent = label;
+  $('scoreLabel').style.color = color;
+  $('scoreSub').textContent = flagged + ' flagged · ' + warn + ' to check';
+  $('tips').innerHTML = list.slice(0, 6).map((f) => '<li class="' + f.level + '">' + esc(f.text) + '</li>').join('') || '<li class="CLEAN">Nothing found in what was scanned.</li>';
+  renderTimeline();
+}
+
+// ======================= 6. timeline: every finding with a time, oldest first
+const TIME_RX = /(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?/;
+function timelineEntries(withInfo) {
+  const out = [], seen = new Set();
+  const push = (level, area, text, when) => {
+    // a log line's own time ([2026-11-25 15:56:50]) is the real event, not the log file's date
+    const m = (!when && /\[(\d{4}-\d{2}-\d{2})[ T](\d{2}:\d{2})/.exec(text)) || TIME_RX.exec(when || text);
+    if (!m) return;
+    const key = m[1] + (m[2] || '') + text;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push({ day: m[1], time: m[2] || '', level, area, text });
+  };
+  for (const m of arr(state.mods)) if (m.Verdict !== 'CLEAN') {
+    const rs = arr(m.Reasons);
+    push(m.Verdict === 'SUSPICIOUS' ? 'WARNING' : m.Verdict, 'Mod file changed', m.Path + ': ' + (rs.find((x) => !/^Minecraft game jar/.test(x)) || rs[0]), m.Changed);
+  }
+  for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) if (RANK[f.Level] >= 2 || withInfo) push(f.Level, 'PID ' + pid, f.Text);
+  for (const k of ['system', 'inject', 'bypass']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2 || (withInfo && f.Level === 'INFO')) push(f.Level, f.Area, f.Text);
+  return out.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time));
+}
+function renderTimeline() {
+  const box = $('timeOut');
+  const list = timelineEntries($('timeInfo').checked);
+  if (!list.length) { box.innerHTML = '<div class="status muted">No findings with a date yet.</div>'; return; }
+  const undated = Math.max(0, allFindings().length - timelineEntries(false).length);
+  let day = '', h = '<div class="status">' + list.length + ' events from ' + list[0].day + ' to ' + list[list.length - 1].day +
+    (undated ? ' <span class="muted">· ' + undated + ' finding(s) without a time are only in the sections above</span>' : '') + '</div>';
+  for (const e of list) {
+    if (e.day !== day) { day = e.day; h += '<div class="day">' + esc(new Date(day + 'T12:00').toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })) + '</div>'; }
+    h += '<div class="finding time ' + e.level + '"><span class="when">' + esc(e.time || 'that day') + '</span><span class="tag">' + e.level + '</span><span class="area">' + esc(e.area) + '</span><span>' + esc(e.text) + '</span></div>';
+  }
+  box.innerHTML = h;
+}
+$('timeInfo').onchange = renderTimeline;
+
+// ======================= 1. mods
+function renderFolders() {
+  const box = $('folders');
+  if (!state.folders.length) { box.innerHTML = '<span class="muted">No Minecraft folders found automatically. Add one above.</span>'; return; }
+  box.innerHTML = state.folders.map((f, i) =>
+    '<label class="chip" title="' + esc(f.Path) + '"><input type="checkbox" data-i="' + i + '"' + (f.on ? ' checked' : '') + '><span>' + esc(f.Path.replace(/^.*\\(AppData\\Roaming|Users\\[^\\]+)\\/, '')) + '</span><small>' + (f.Jars ?? '?') + ' jars</small></label>').join('');
+  for (const c of box.querySelectorAll('input')) c.onchange = () => { state.folders[+c.dataset.i].on = c.checked; };
+}
+async function loadFolders() {
+  const info = await api('/api/info');
+  $('adminBanner').hidden = info.admin;
+  $('path').value = info.defaultMods;
+  state.folders = arr(await api('/api/folders')).map((f) => ({ ...f, on: true }));
+  renderFolders();
+}
+$('browse').onclick = async () => { const r = await api('/api/browse', { start: $('path').value }); if (r.path) $('path').value = r.path; };
+$('addPath').onclick = () => {
+  const p = $('path').value.trim();
+  if (p && !state.folders.some((f) => f.Path.toLowerCase() === p.toLowerCase())) state.folders.push({ Path: p, Jars: null, on: true });
+  renderFolders();
+};
+async function scanMods() {
+  const paths = state.folders.filter((f) => f.on).map((f) => f.Path);
+  if (!paths.length) { const p = $('path').value.trim(); if (p) paths.push(p); }
+  const out = $('modsOut');
+  if (!paths.length) { out.innerHTML = '<div class="status muted">Select or add a folder first.</div>'; return; }
+  $('scanMods').disabled = true;
+  out.innerHTML = '<div class="status muted"><span class="spin"></span>Opening every jar in ' + paths.length + ' folder(s) …</div>';
+  try {
+    const r = await api('/api/mods', { paths });
+    if (r.error) { out.innerHTML = '<div class="status" style="color:var(--bad)">' + esc(r.error) + '</div>'; return; }
+    state.mods = arr(r.results).sort((a, b) => RANK[b.Verdict] - RANK[a.Verdict] || a.Name.localeCompare(b.Name));
+    const c = (v) => state.mods.filter((m) => m.Verdict === v).length;
+    out.innerHTML = '<div class="status">' + state.mods.length + ' jars: <span class="tag FLAGGED">' + c('FLAGGED') + ' flagged</span> · <span class="tag WARNING">' + c('SUSPICIOUS') + ' suspicious</span> · <span class="tag CLEAN">' + c('CLEAN') + ' clean</span> · <span class="tag VERIFIED">' + state.mods.filter((m) => m.Verified).length + ' verified on Modrinth</span></div>' +
+      '<div class="grid" id="modGrid">' + state.mods.map((m) =>
+        '<div class="card ' + m.Verdict + '"><span class="tag">' + m.Verdict + '</span>' + (m.Verified ? '<span class="tag VERIFIED">✓ Modrinth</span>' : '') + ' <small>score ' + m.Score + '</small><b>' + esc(m.Name) + '</b><small>' + esc(m.Path) + '</small>' +
+        '<ul>' + arr(m.Reasons).map((x) => '<li>' + esc(x) + '</li>').join('') + '</ul></div>').join('') + '</div>';
+    $('modGrid').classList.toggle('only-bad', $('onlyBadMods').checked);
+    updateScore();
+  } finally { $('scanMods').disabled = false; }
+}
+$('scanMods').onclick = scanMods;
+$('onlyBadMods').onchange = (e) => { const g = $('modGrid'); if (g) g.classList.toggle('only-bad', e.target.checked); };
+
+// ======================= 2. process
+function findingRows(list, withArea) {
+  return arr(list).sort((a, b) => RANK[b.Level] - RANK[a.Level]).map((f) =>
+    '<div class="finding ' + f.Level + (withArea ? '' : ' noarea') + '"><span class="tag">' + f.Level + '</span>' + (withArea ? '<span class="area">' + esc(f.Area) + '</span>' : '') + '<span>' + esc(f.Text) + '</span></div>').join('');
+}
+async function findProcs(autoCheck) {
+  const out = $('procsOut');
+  out.innerHTML = '<div class="status muted"><span class="spin"></span>Looking for Minecraft …</div>';
+  const ps = arr(await api('/api/procs'));
+  if (!ps.length) { out.innerHTML = '<div class="status muted">Minecraft (java / javaw) is not running. Start the game and press “Find Minecraft”.</div>'; return []; }
+  out.innerHTML = '<div class="grid" style="grid-template-columns:1fr">' + ps.map((p) =>
+    '<div class="card proc"><div><b>' + esc(p.Name) + ' · PID ' + p.Id + (p.Client ? ' · ' + esc(p.Client) : '') + '</b><code>' + esc(p.CommandLine) + '</code></div>' +
+    '<button class="small" data-pid="' + p.Id + '">Check</button></div>').join('') + '</div>';
+  for (const b of out.querySelectorAll('button[data-pid]')) b.onclick = () => checkProc(+b.dataset.pid);
+  if (autoCheck) for (const p of ps) await checkProc(p.Id);
+  return ps;
+}
+async function checkProc(pid) {
+  const out = $('procOut');
+  const deep = $('deep').checked;
+  out.innerHTML = '<div class="status muted"><span class="spin"></span>Checking PID ' + pid + (deep ? ' including memory (up to a minute) …' : ' …') + '</div>';
+  const fs = arr(await api('/api/proc', { pid, deep }));
+  state.procChecks[pid] = fs;
+  const flagged = fs.filter((f) => RANK[f.Level] === 3).length, warn = fs.filter((f) => RANK[f.Level] === 2).length;
+  out.innerHTML = '<div class="status">PID ' + pid + ': <span class="tag FLAGGED">' + flagged + ' flagged</span> · <span class="tag WARNING">' + warn + ' warnings</span></div><div id="procList">' + findingRows(fs, false) + '</div>';
+  $('procList').classList.toggle('only-bad', $('onlyBadProc').checked);
+  updateScore();
+}
+$('findProcs').onclick = () => findProcs(false);
+$('onlyBadProc').onchange = (e) => { const l = $('procList'); if (l) l.classList.toggle('only-bad', e.target.checked); };
+
+// ======================= 3. system
+async function runSystem() {
+  const out = $('sysOut');
+  $('sysBtn').disabled = true;
+  out.innerHTML = '<div class="status muted"><span class="spin"></span>Checking running programs, files and recently started programs …</div>';
+  try {
+    state.system = arr(await api('/api/system'));
+    const flagged = state.system.filter((f) => RANK[f.Level] === 3).length, warn = state.system.filter((f) => RANK[f.Level] === 2).length;
+    out.innerHTML = '<div class="status"><span class="tag FLAGGED">' + flagged + ' flagged</span> · <span class="tag WARNING">' + warn + ' warnings</span></div><div id="sysList">' + findingRows(state.system, true) + '</div>';
+    $('sysList').classList.toggle('only-bad', $('onlyBadSys').checked);
+    updateScore();
+  } finally { $('sysBtn').disabled = false; }
+}
+$('sysBtn').onclick = runSystem;
+$('onlyBadSys').onchange = (e) => { const l = $('sysList'); if (l) l.classList.toggle('only-bad', e.target.checked); };
+
+// ======================= 4. injection paths, 5. bypass checks (same layout as the system check)
+function findingSection(key, route, btn, out, only, busyText) {
+  const run = async () => {
+    $(btn).disabled = true;
+    $(out).innerHTML = '<div class="status muted"><span class="spin"></span>' + busyText + '</div>';
+    try {
+      state[key] = arr(await api(route));
+      const fs = state[key], flagged = fs.filter((f) => RANK[f.Level] === 3).length, warn = fs.filter((f) => RANK[f.Level] === 2).length;
+      $(out).innerHTML = '<div class="status"><span class="tag FLAGGED">' + flagged + ' flagged</span> · <span class="tag WARNING">' + warn + ' warnings</span></div><div id="' + out + 'List">' + findingRows(fs, true) + '</div>';
+      $(out + 'List').classList.toggle('only-bad', $(only).checked);
+      updateScore();
+    } finally { $(btn).disabled = false; }
+  };
+  $(btn).onclick = run;
+  $(only).onchange = (e) => { const l = $(out + 'List'); if (l) l.classList.toggle('only-bad', e.target.checked); };
+  return run;
+}
+const runInject = findingSection('inject', '/api/inject', 'injBtn', 'injOut', 'onlyBadInj', 'Checking Java options, launcher settings, version files, Java installations and Windows DLL tricks …');
+const runBypass = findingSection('bypass', '/api/bypass', 'bypBtn', 'bypOut', 'onlyBadByp', 'Checking services, event logs, file journal, program traces, command history, hidden jars and logs (about 20 s) …');
+
+// ======================= everything, report, admin, quit
+$('all').onclick = async () => {
+  $('all').disabled = true;
+  // each part runs even if another one fails
+  const step = async (fn, box) => { try { await fn(); } catch (e) { $(box).innerHTML = '<div class="status" style="color:var(--bad)">Error: ' + esc(e.message) + '</div>'; } };
+  try {
+    await step(scanMods, 'modsOut'); await step(() => findProcs(true), 'procsOut'); await step(runSystem, 'sysOut');
+    await step(runInject, 'injOut'); await step(runBypass, 'bypOut');
+  } finally { $('all').disabled = false; }
+};
+$('report').onclick = () => {
+  const d = new Date().toLocaleString('en-GB');
+  const list = allFindings();
+  let h = '<!doctype html><meta charset="utf-8"><title>Liquid SS Tool report</title><style>body{font:14px/1.5 Segoe UI,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;color:#111}h2{margin-top:26px;border-bottom:1px solid #ddd}.F{color:#c0263d;font-weight:700}.W{color:#a87a00;font-weight:700}li{margin:3px 0}</style>';
+  h += '<h1>Liquid SS Tool - Minecraft screenshare report</h1><p>' + esc(d) + ' · Result: <b>' + esc($('scoreLabel').textContent) + '</b> (' + esc($('scoreSub').textContent) + ')</p>';
+  h += '<h2>Findings</h2><ul>' + (list.map((f) => '<li><span class="' + (RANK[f.level] === 3 ? 'F' : 'W') + '">' + f.level + '</span> ' + esc(f.text) + '</li>').join('') || '<li>Nothing found.</li>') + '</ul>';
+  if (state.mods) h += '<h2>Mods & versions (' + state.mods.length + ')</h2><ul>' + state.mods.map((m) => '<li><b>' + m.Verdict + '</b> ' + esc(m.Path) + '<br>' + arr(m.Reasons).map(esc).join('<br>') + '</li>').join('') + '</ul>';
+  for (const [pid, fs] of Object.entries(state.procChecks)) h += '<h2>Process ' + pid + '</h2><ul>' + fs.map((f) => '<li><b>' + f.Level + '</b> ' + esc(f.Text) + '</li>').join('') + '</ul>';
+  for (const [k, title] of [['system', 'System'], ['inject', 'How code gets in'], ['bypass', 'Bypass checks']])
+    if (state[k]) h += '<h2>' + title + '</h2><ul>' + state[k].map((f) => '<li><b>' + f.Level + '</b> [' + esc(f.Area) + '] ' + esc(f.Text) + '</li>').join('') + '</ul>';
+  const tl = timelineEntries(false);
+  if (tl.length) h += '<h2>Timeline</h2><ul>' + tl.map((e) => '<li><b>' + esc(e.day + ' ' + e.time) + '</b> <span class="' + (RANK[e.level] === 3 ? 'F' : 'W') + '">' + e.level + '</span> [' + esc(e.area) + '] ' + esc(e.text) + '</li>').join('') + '</ul>';
+  h += '<p><i>A flag is a hint for review, not proof.</i></p>';
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([h], { type: 'text/html' }));
+  a.download = 'liquid-ss-report-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.html';
+  a.click();
+};
+$('elevate').onclick = async () => { await api('/api/elevate', {}); document.body.innerHTML = '<p style="padding:40px">Restarting as administrator … this window can be closed.</p>'; setTimeout(() => window.close(), 1500); };
+$('quit').onclick = async () => { await api('/api/quit', {}).catch(() => {}); window.close(); document.body.innerHTML = '<p style="padding:40px">Scanner stopped. You can close this window.</p>'; };
+loadFolders();
+</script>
+</body>
+</html>
