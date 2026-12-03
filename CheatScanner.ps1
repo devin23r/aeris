@@ -107,7 +107,10 @@ $Script:Tools = [ordered]@{
                   'extremeinjector', 'xenos', 'vape', 'ghostclient', 'ghost client', 'reachmod', 'velocitymod', 'selfdestruct',
                   'koid', 'drip', 'entropy', 'whiteout', 'slinky', 'ravenb', 'manthe', 'cheat', 'hack', 'bypass')
     'WARNING' = @('cheatengine', 'cheat engine', 'processhacker', 'process hacker', 'systeminformer', 'autohotkey', 'ahk', 'jattach', 'jcmd.exe', 'recaf', 'bytecodeviewer',
-                  'tinytask', 'jitbit', 'macro', 'macrorecorder', 'pulover', 'x-mouse', 'xmouse', 'bloody', 'razer synapse macro')
+                  'tinytask', 'jitbit', 'macro', 'macrorecorder', 'pulover', 'x-mouse', 'xmouse', 'bloody', 'razer synapse macro',
+                  # trace cleaners and tools to see / wipe what a screenshare looks at
+                  'bleachbit', 'privazer', 'ccleaner', 'stringcleaner', 'string cleaner', 'tracecleaner', 'prefetchcleaner', 'shellbagcleaner', 'sdelete',
+                  'fileshredder', 'file shredder', 'lastactivityview', 'executedprogramslist', 'sandboxie', 'usncleaner', 'eventlogcleaner')
 }
 
 # =====================================================================
@@ -2269,6 +2272,116 @@ function Test-Bypass {
             }
         }
         if (-not $n) { & $add 'INFO' 'Linked folders' ('No mods / versions folder is a link ({0} folders checked).' -f $seen.Count) }
+    }
+
+    # ---- 16. Run box (Win+R) and Explorer address bar: bypass guides open Prefetch / Temp / Recent / services by hand
+    & $try 'Typed commands' {
+        $bypassRx = '(?i)prefetch|%temp%|\\temp\b|^temp$|shell:recent|\\recent\b|^recent$|appcompat|\\pca\b|eventvwr|wevtutil|services\.msc|regedit|fsutil|usn|\bsc(\.exe)?\s+(stop|config)|taskkill|vssadmin|cleanmgr|recycle|bam\b|sysmain|journal'
+        $n = 0
+        foreach ($src in @(@{ Key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU'; Name = 'Run box (Win+R)'; Rx = '^[a-z]$' },
+                           @{ Key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths'; Name = 'Explorer address bar'; Rx = '^url\d+$' })) {
+            $k = Get-ItemProperty -LiteralPath $src.Key -ErrorAction SilentlyContinue
+            if (-not $k) { continue }
+            foreach ($p in $k.PSObject.Properties) {
+                if ($p.Name -notmatch $src.Rx) { continue }
+                $v = ([string]$p.Value) -replace '\\1$', ''
+                $n++
+                $hit = Get-ToolLevel $v
+                if ($hit) { & $add $hit[0] 'Typed commands' ('{0}: "{1}" was typed (matches ''{2}'').' -f $src.Name, $v, $hit[1]) }
+                elseif ($v -match $bypassRx) { & $add 'WARNING' 'Typed commands' ('{0}: "{1}" was typed - that place / tool is used to delete traces by hand (Prefetch, Temp, Recent, event logs, services).' -f $src.Name, $v) }
+            }
+        }
+        & $add 'INFO' 'Typed commands' "Checked $n entries typed into the Run box and the Explorer address bar."
+    }
+
+    # ---- 17. Explorer folder history (shellbags): Windows remembers every folder that was opened in Explorer,
+    #          also after the folder was deleted - a cheat folder opened once stays here
+    & $try 'Folder history' {
+        $root = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU'
+        $known = @{ '374DE290-123F-4565-9164-39C4925E467B' = 'Downloads'; '088E3905-0323-4B02-9826-5D99428E115F' = 'Downloads'; '20D04FE0-3AEA-1069-A2D8-08002B30309D' = 'This PC'
+                    'B4BFCC3A-DB2C-424C-B029-7FE99A87C641' = 'Desktop'; 'F42EE2D3-909F-4907-8871-4C22FC0BF756' = 'Documents'; 'D3162B92-9365-467A-956B-92703ACA08AF' = 'Documents'
+                    '59031A47-3F72-44A7-89C5-5595FE6B30EE' = $env:USERPROFILE; '24AD3AD4-A569-4530-98E1-AB02F9417AA8' = 'Pictures'; 'F86FA3AB-70D2-4FC7-9C99-FCBF05467F3A' = 'Videos' }
+        $itemName = { param([byte[]]$b)
+            if ($b.Length -lt 4) { return $null }
+            $t = $b[2]
+            if ($t -eq 0x1F -and $b.Length -ge 20) { $g = (New-Object Guid (, [byte[]]$b[4..19])).ToString().ToUpperInvariant(); if ($known.ContainsKey($g)) { return $known[$g] } else { return "{$g}" } }
+            if (($t -band 0x70) -eq 0x20) { return ([Text.Encoding]::ASCII.GetString($b, 3, [Math]::Min(3, $b.Length - 3))).TrimEnd([char]0) }   # drive "C:\"
+            if ($b.Length -lt 16) { return $null }   # folders (0x3x) and user-folder items (0x74) carry the long name in a beef0004 block
+            for ($i = 14; $i -lt $b.Length - 4; $i++) {
+                if ($b[$i] -eq 4 -and $b[$i + 1] -eq 0 -and $b[$i + 2] -eq 0xEF -and $b[$i + 3] -eq 0xBE -and $i -ge 4) {
+                    $blk = $i - 4; $ver = [BitConverter]::ToUInt16($b, $blk + 2)
+                    $st = $blk + $(if ($ver -ge 9) { 46 } elseif ($ver -ge 8) { 42 } elseif ($ver -ge 7) { 38 } else { 18 })
+                    $e = $st; while ($e + 1 -lt $b.Length -and ($b[$e] -ne 0 -or $b[$e + 1] -ne 0)) { $e += 2 }
+                    if ($e -gt $st) { return [Text.Encoding]::Unicode.GetString($b, $st, $e - $st) }
+                }
+            }
+            if (($t -band 0x70) -ne 0x30) { return $null }
+            return [Text.Encoding]::Default.GetString($b, 14, $e - 14) }
+        $all = New-Object System.Collections.Generic.List[string]
+        $walk = { param($key, [string]$prefix, [int]$depth)
+            if ($depth -gt 12) { return }
+            $rk = Get-Item -LiteralPath $key -ErrorAction SilentlyContinue
+            if (-not $rk) { return }
+            foreach ($v in $rk.GetValueNames()) {
+                if ($v -notmatch '^\d+$') { continue }
+                $b = $rk.GetValue($v); if ($b -isnot [byte[]]) { continue }
+                $nm = try { & $itemName $b } catch { $null }; if (-not $nm) { & $walk "$key\$v" $prefix ($depth + 1); continue }   # unknown item type: keep walking below it
+                $path = if (-not $prefix -or $prefix -eq 'This PC') { $nm } elseif ($prefix.EndsWith('\')) { $prefix + $nm } else { $prefix + '\' + $nm }
+                if ($path -eq 'Downloads') { $path = Join-Path $env:USERPROFILE 'Downloads' } elseif ($path -eq 'Desktop') { $path = [Environment]::GetFolderPath('Desktop') } elseif ($path -eq 'Documents') { $path = [Environment]::GetFolderPath('MyDocuments') }
+                $all.Add($path)
+                & $walk "$key\$v" $path ($depth + 1)
+            } }
+        & $walk $root '' 0
+        $n = 0
+        foreach ($p in ($all | Select-Object -Unique)) {
+            $leaf = Split-Path $p -Leaf
+            $hit = Get-ToolLevel $leaf
+            if (-not $hit -or $n -ge 20) { continue }
+            $n++
+            $state = if ($p -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $p)) { ' - it is GONE now' } elseif ($p -match '^[A-Za-z]:\\') { ' - still there' } else { '' }
+            & $add $hit[0] 'Folder history' ('Explorer remembers that "{0}" was opened (matches ''{1}''){2}.' -f $p, $hit[1], $state)
+        }
+        $installed = try { (Get-CimInstance Win32_OperatingSystem).InstallDate } catch { $null }
+        if ($all.Count -lt 5 -and $installed -and $installed -lt $now.AddDays(-7)) {
+            & $add 'WARNING' 'Folder history' ('Explorer''s folder history has only {0} entries although Windows is from {1} - it was cleared (ShellBags cleaner / registry edit).' -f $all.Count, $installed.ToString('yyyy-MM-dd'))
+        }
+        & $add 'INFO' 'Folder history' ('Read {0} folders that were opened in Explorer (also deleted ones).' -f $all.Count)
+    }
+
+    # ---- 18. event logs switched off or made tiny (so they overwrite themselves within minutes)
+    & $try 'Event log settings' {
+        $want = [ordered]@{ 'System' = 5MB; 'Application' = 5MB; 'Security' = 5MB; 'Windows PowerShell' = 4MB; 'Microsoft-Windows-PowerShell/Operational' = 4MB
+                            'Microsoft-Windows-Windows Defender/Operational' = 4MB; 'Microsoft-Windows-Kernel-PnP/Configuration' = 512KB }
+        $n = 0
+        foreach ($name in $want.Keys) {
+            $l = try { Get-WinEvent -ListLog $name -ErrorAction Stop } catch { $null }
+            if (-not $l) { continue }
+            $n++
+            if (-not $l.IsEnabled) { & $add 'FLAGGED' 'Event log settings' ('The event log "{0}" is SWITCHED OFF (it is on by default) - nothing is recorded there any more.' -f $name) }
+            elseif ($l.MaximumSizeInBytes -lt $want[$name]) { & $add 'WARNING' 'Event log settings' ('The event log "{0}" was made tiny ({1:n0} KB): it overwrites itself quickly and old entries are lost.' -f $name, ($l.MaximumSizeInBytes / 1KB)) }
+            if ($l.LogMode -eq 'Retain' -and $l.IsEnabled) { & $add 'WARNING' 'Event log settings' ('The event log "{0}" is set to stop recording when full ("Retain").' -f $name) }
+        }
+        & $add 'INFO' 'Event log settings' "Checked the settings of $n event logs."
+    }
+
+    # ---- 19. Sandboxie: a cheat started inside a sandbox leaves no files or traces outside it; deleting the sandbox wipes everything
+    & $try 'Sandbox' {
+        $svc = Get-Service -Name 'SbieSvc' -ErrorAction SilentlyContinue
+        $roots = if ($Script:SandboxRoots) { $Script:SandboxRoots } else { @('C:\Sandbox') + @(foreach ($d in (Get-PSDrive -PSProvider FileSystem -ErrorAction SilentlyContinue)) { Join-Path $d.Root 'Sandbox' }) | Select-Object -Unique }   # (SandboxRoots: for tests)
+        $boxes = @($roots | Where-Object { Test-Path -LiteralPath $_ })
+        if ($svc) { & $add 'WARNING' 'Sandbox' ('Sandboxie is installed (service {0}, {1}). Programs started in a sandbox leave no traces outside it - ask what it is used for.' -f $svc.Name, $svc.Status) }
+        foreach ($bx in $boxes) {
+            $files = @(Get-ChildItem -LiteralPath $bx -Recurse -Depth 8 -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.jar', '.exe', '.dll' } | Select-Object -First 400)
+            & $add 'WARNING' 'Sandbox' ('Sandbox folder {0} exists ({1} programs / jars inside).' -f $bx, $files.Count)
+            $m = 0
+            foreach ($f in $files) {
+                $hit = Get-ToolLevel $f.Name
+                if (($hit -or $f.Extension -eq '.jar') -and $m -lt 10) {
+                    $m++; & $add $(if ($hit) { $hit[0] } else { 'WARNING' }) 'Sandbox' ('Inside the sandbox: {0} (changed {1}){2}' -f $f.FullName, $f.LastWriteTime.ToString($fmt), $(if ($hit) { " - matches '$($hit[1])'" } else { '' }))
+                }
+            }
+        }
+        if (-not $svc -and -not $boxes.Count) { & $add 'INFO' 'Sandbox' 'No Sandboxie installation or sandbox folder.' }
     }
 
     if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Bypass' 'No signs that traces were switched off, cleared or hidden.' }

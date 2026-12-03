@@ -87,6 +87,10 @@ Section 2 also shows how code got into a **running** game: a Java agent attached
 - **Faked file times (timestomp):** every file inside a jar carries the time the jar was built. A jar whose own file times are older than that (by more than 2 days) was made to look old – nobody can download a file before it exists. File times in the future are flagged too.
 - **Clock changed by hand:** Windows logs every clock change with the program that did it. Changes by anything other than the Windows time service in the last 30 days are shown (10+ minutes: FLAGGED) – setting the clock back makes new cheat files look old.
 - **Windows 11 launch list** (`C:\Windows\appcompat\pca\PcaAppLaunchDic.txt`, no admin needed): every program started from Explorer with its time. Cheat / tool names and programs that were started and are gone now are shown; a missing, emptied or cut-off list is a WARNING (known bypass).
+- **Explorer folder history (ShellBags):** Windows remembers every folder opened in Explorer, also after it was deleted. Folders with cheat / tool names are shown with their full path and whether they are gone now; a folder history that is (almost) empty on an older Windows was cleared.
+- **Typed commands:** the Run box (Win+R) and the Explorer address bar history – `prefetch`, `%temp%`, `shell:recent`, `eventvwr`, `services.msc`, `regedit`, `sc stop …` are how traces are deleted by hand.
+- **Event log settings:** System, Application, Security, PowerShell, Defender and USB (Kernel-PnP) logs that were switched off (FLAGGED), made tiny so they overwrite themselves, or set to stop when full.
+- **Sandboxie:** an installed Sandboxie or a `Sandbox` folder (programs started inside leave no traces outside), with the jars / programs inside it. Trace cleaners (BleachBit, PrivaZer, CCleaner, string / ShellBag / USN cleaners, LastActivityView …) count as tools everywhere the tool list is used.
 - **Linked folders:** a `mods` / `versions` folder (or a folder above it) that is a junction / symlink to another place, and jar files that are links or hard links – the real files live somewhere else and can be swapped in a second.
 
 **6 · Timeline**
