@@ -173,6 +173,12 @@ public class JarScanResult {
     public List<string> NestedSha1 = new List<string>();
     public List<string> NestedMods = new List<string>();   // "id|version|sha1" of every nested mod jar
     public string ModVersion;
+    // Mixins that change the game's attack / click code (what triggerbots, autoclickers, reach and hitboxes need)
+    public int MixinClasses;
+    public HashSet<string> Hooks = new HashSet<string>();
+    public HashSet<string> ClickInvokers = new HashSet<string>();
+    public string HookExample;
+    public string ClickExample;
     // class count per package (first 3 folders): shows whose code is really inside
     public Dictionary<string, int> Packages = new Dictionary<string, int>();
     public string NestedAgent;
@@ -295,6 +301,21 @@ public static class JarScanner {
         return r;
     }
 
+    // Game methods a mixin can hook. Fabric intermediary names (method_NNNN) are the same in every 1.14+ version and are
+    // never renamed by obfuscators, because the game itself has to find them. Mojang names cover unobfuscated versions.
+    static readonly string[] HookTok  = { "method_1536", "method_1583", "method_2918", "method_7261", "method_5871", "method_3190",
+                                          "startAttack", "continueAttack", "startUseItem", "getAttackStrengthScale", "getPickRadius" };
+    static readonly string[] HookName = { "doAttack (left click)", "doItemUse (right click)", "attackEntity (hitting a player)", "getAttackCooldownProgress (hit cooldown)",
+                                          "getTargetingMargin (hitbox size)", "updateTargetedEntity (reach)",
+                                          "doAttack (left click)", "doAttack (left click)", "doItemUse (right click)", "getAttackCooldownProgress (hit cooldown)", "getTargetingMargin (hitbox size)" };
+    static readonly bool[] HookClick  = { true, true, false, false, false, false, true, true, true, false, false };
+    static readonly Regex[] HookRx = BuildHooks();
+    static Regex[] BuildHooks() {
+        var a = new Regex[HookTok.Length];
+        for (int i = 0; i < a.Length; i++) a[i] = new Regex(Regex.Escape(HookTok[i]) + "(?![A-Za-z0-9_])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
+        return a;
+    }
+
     // Jars inside the jar (Fabric jar-in-jar, META-INF/jars/...) are opened too: a cheat can hide inside a harmless mod.
     static readonly Regex AgentLib = new Regex(@"(?i)kotlinx|kotlin-|jetbrains|byte-?buddy|mixin|sponge|org_ow2|asm-|jacoco|log4j|netty|guava|mockito|fabric-loader|fabricloader|lunar", RegexOptions.Compiled);
     static void ScanNested(ZipArchiveEntry e, JarScanResult r, SigMatcher rc, SigMatcher rm, SigMatcher ri, SigMatcher ro, Regex rs, byte[] buf) {
@@ -318,6 +339,10 @@ public static class JarScanner {
             if (r.Layout == null && n.Layout != null) r.Layout = leaf + "!/" + n.Layout;
             foreach (var x in n.ModuleClasses) if (r.ModuleClasses.Count < 12) r.ModuleClasses.Add(leaf + "!/" + x);
             r.Homoglyphs += n.Homoglyphs; r.BlankNames += n.BlankNames;
+            r.MixinClasses += n.MixinClasses;
+            foreach (var x in n.Hooks) r.Hooks.Add(x);
+            foreach (var x in n.ClickInvokers) r.ClickInvokers.Add(x);
+            if (r.HookExample == null && n.HookExample != null) r.HookExample = leaf + "!/" + n.HookExample;
             if (r.HomoglyphExample == null && n.HomoglyphExample != null) r.HomoglyphExample = leaf + "!/" + n.HomoglyphExample;
             if (n.AgentClass != null && !AgentLib.IsMatch(leaf) && r.NestedAgent == null) r.NestedAgent = leaf + " (Premain-Class: " + n.AgentClass + ")";
             if (hit && r.NestedHits.Count < 5) r.NestedHits.Add(e.FullName);
@@ -413,6 +438,16 @@ public static class JarScanner {
                     Add(ri, text, r.Inject);
                     Add(ro, text, r.Obf);
                     if (isClass) {
+                        if (text.IndexOf("org/spongepowered/asm/mixin/", StringComparison.Ordinal) >= 0) {
+                            r.MixinClasses++;
+                            bool invoker = text.IndexOf("org/spongepowered/asm/mixin/gen/Invoker", StringComparison.Ordinal) >= 0;
+                            for (int h = 0; h < HookRx.Length; h++) {
+                                if (!HookRx[h].IsMatch(text)) continue;
+                                r.Hooks.Add(HookName[h]);
+                                if (r.HookExample == null) r.HookExample = full;
+                                if (invoker && HookClick[h]) { r.ClickInvokers.Add(HookName[h]); if (r.ClickExample == null) r.ClickExample = full; }
+                            }
+                        }
                         Add(rm, text, r.Modules);
                         var z = Zkm.Match(text);
                         if (z.Success) r.Obf.Add("zelix klassmaster (" + z.Value + ")");
@@ -555,6 +590,18 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null, $Mojang = $null) {
         }
         if ($r.NestedHits.Count) { $score += 20; $reasons.Add(('Cheat code is hidden in a jar INSIDE this jar: {0} - a harmless-looking mod used as a wrapper.' -f ($r.NestedHits -join ', '))) }
         if ($r.NestedAgent -and $name -notmatch "(?i)$Script:AgentLibs") { $score += 40; $reasons.Add(('A jar inside this mod is a java agent (built to be injected): {0}' -f $r.NestedAgent)) }
+        # mixins on the game's attack code: names like method_1536 survive any obfuscator, so this also finds renamed / unknown clients
+        if ($r.Hooks.Count) {
+            $hookTxt = (@($r.Hooks | Sort-Object) -join ', ')
+            if ($r.ClickInvokers.Count) {
+                $score += 40; $reasons.Add(('Can click by itself: a mixin invoker calls the game''s {0} directly - this is how autoclickers and triggerbots attack without the mouse (e.g. {1}).' -f (@($r.ClickInvokers | Sort-Object) -join ' / '), $r.ClickExample))
+            } else {
+                $score += 15; $reasons.Add(('Changes the game''s attack code with mixins: {0} (e.g. {1}). Normal for some combat / animation mods, needed by triggerbot, reach and hitbox cheats.' -f $hookTxt, $r.HookExample))
+            }
+            if (([string]$r.ModId).ToLowerInvariant() -in $Script:KnownMods -and $r.ModId -notmatch '^fabric') {
+                $score += 30; $reasons.Add(('Says it is "{0}", a performance / visual / utility mod that has no reason to touch the attack code.' -f $r.ModId))
+            }
+        }
         if ($r.NestedJars -ge 3 -and $r.Classes -lt 20) { $score += 15; $reasons.Add("Mostly a wrapper around $($r.NestedJars) hidden jars") }
         $isAgentLib = $name -match "(?i)$Script:AgentLibs"
         if ($r.AgentClass -and $r.LoaderFiles.Count -and -not $isAgentLib) {
@@ -799,6 +846,22 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
         }
     }
     if ($cmd -match '-Xbootclasspath') { & $add 'WARNING' 'Boot classpath changed (-Xbootclasspath): code loaded before the game.' }
+    # extra mods loaded from outside the mods folder (Fabric -Dfabric.addMods, Forge 1.8.9 coremods, a moved Lunar mods folder)
+    foreach ($m in [regex]::Matches($cmd, '(?i)-D(fabric\.addMods|fml\.coreMods\.load|ichor\.fabric\.localModPath)=("[^"]+"|\S+)')) {
+        $k = $m.Groups[1].Value; $v = $m.Groups[2].Value.Trim('"')
+        if ($k -match 'localModPath') {
+            if ($v -notmatch '(?i)\\\.lunarclient\\profiles\\') { & $add 'FLAGGED' "Lunar loads its mods from an unusual folder: $v" } else { & $add 'INFO' "Lunar mods folder: $v" }
+            continue
+        }
+        & $add 'FLAGGED' ('-D{0}={1}: loads extra mods / code that are NOT in the mods folder.' -f $k, $v)
+        foreach ($p in ($v -split ';')) {
+            $p = $p.TrimStart('@')
+            if (-not $p) { continue }
+            if (-not (Test-Path -LiteralPath $p)) { & $add 'FLAGGED' "  $p is gone now (deleted after the start?)"; continue }
+            $items = if (Test-Path -LiteralPath $p -PathType Container) { @(Get-ModResults $p) } elseif ($p -match '(?i)\.jar$') { @(Test-ModJar $p $null) } else { @() }
+            foreach ($r in $items) { if ($r.Verdict -ne 'CLEAN') { & $add 'FLAGGED' ('  {0} is {1}: {2}' -f $r.Name, $r.Verdict, (($r.Reasons | Select-Object -First 2) -join ' / ')) } }
+        }
+    }
     if ($cmd -match 'EnableDynamicAgentLoading|-XX:\+StartAttachListener') { & $add 'WARNING' 'Dynamic agent loading / attach listener enabled.' }
     foreach ($h in (Find-Hits $cmd $Script:Clients)) { & $add 'FLAGGED' "Cheat client in the start command: $h" }
     foreach ($m in [regex]::Matches($cmd, '(?i)--gameDir\s+("[^"]+"|\S+)')) { & $add 'INFO' ('Game folder: ' + $m.Groups[1].Value.Trim('"')) }
@@ -1014,7 +1077,8 @@ function Test-System {
 # =====================================================================
 #  Injection paths: every way code can get into the game besides the mods folder
 # =====================================================================
-$Script:AgentArgRx = '(?i)-javaagent[:=]\S+|-agentpath[:=]\S+|-agentlib:\S+|-Xrunjdwp\S*|-Xbootclasspath\S*'
+# (fabric.addMods / fml.coreMods.load load mods from any folder, so they never show up in the mods folder)
+$Script:AgentArgRx = '(?i)-javaagent[:=]\S+|-agentpath[:=]\S+|-agentlib:\S+|-Xrunjdwp\S*|-Xbootclasspath\S*|-Dfabric\.addMods=\S+|-Dfml\.coreMods\.load=\S+'
 $Script:SafeAgentRx = '(?i)lunar|badlion|feather|labymod|essential|authlib|log4j|jmx'
 
 function Test-Injection {
@@ -1196,6 +1260,31 @@ function Test-Injection {
             }
         }
         & $add 'INFO' 'Hosts file' ("Checked the hosts file ({0} entries, last changed {1})." -f $n, (Get-Item -LiteralPath $hf).LastWriteTime.ToString('yyyy-MM-dd HH:mm'))
+    }
+
+    # ---- Mods loaded from a hidden folder: Lunar writes the folder it loads mods from into its launcher log at every start
+    & $try 'Mod load path' {
+        $seen = @{}; $last = $null
+        $logs = @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.lunarclient\logs\launcher" -Filter 'main*.log' -File -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt (Get-Date).AddDays(-14) })
+        foreach ($f in $logs) {
+            $text = try { $sr = New-Object IO.StreamReader((New-Object IO.FileStream($f.FullName, 'Open', 'Read', 'ReadWrite'))); $sr.ReadToEnd(); $sr.Close() } catch { '' }
+            foreach ($line in ($text -split "`r?`n")) {
+                if ($line -notmatch '^\[(\d{4}-\d\d-\d\d \d\d:\d\d)[^\]]*\].*\[Launch\] System properties: (.*)$') { continue }
+                $when = $Matches[1]; $props = $Matches[2]
+                foreach ($m in [regex]::Matches($props, '"(-D[^"=]+)=?((?:[^"\\]|\\.)*)"')) {
+                    $k = $m.Groups[1].Value; $v = $m.Groups[2].Value -replace '\\\\', '\'
+                    if ($k -eq '-Dichor.fabric.localModPath') {
+                        if (-not $last -or $when -ge $last.When) { $last = @{ Path = $v; When = $when } }
+                        if ($v -notmatch '(?i)\\\.lunarclient\\profiles\\' -and -not $seen.ContainsKey("p$v")) {
+                            $seen["p$v"] = 1; & $add 'FLAGGED' 'Mod load path' ('Lunar was started at {0} with its mods folder moved to {1} - mods there are loaded but are not in the normal mods folder. Scan that folder.' -f $when, $v)
+                        }
+                    } elseif ($k -match '(?i)^-D(fabric\.addMods|fml\.coreMods\.load|fabric\.gameJarPath)$' -and -not $seen.ContainsKey("k$k$v")) {
+                        $seen["k$k$v"] = 1; & $add 'FLAGGED' 'Mod load path' ('Lunar was started at {0} with {1}={2} - loads extra code from outside the mods folder.' -f $when, $k, $v)
+                    }
+                }
+            }
+        }
+        if ($last) { & $add 'INFO' 'Mod load path' ('Last Lunar start ({0}) loaded mods from {1}.' -f $last.When, $last.Path) }
     }
 
     if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Injection' 'No extra way for code to get into the game was found.' }
