@@ -1245,7 +1245,7 @@ function Test-Injection {
         $n = 0; $hits = 0
         foreach ($r in $roots) {
             if (-not (Test-Path -LiteralPath $r)) { continue }
-            foreach ($f in @(Get-ChildItem -LiteralPath $r -File -Recurse -Depth 3 -Include *.json, *.cfg, *.properties, *.toml, *.txt, *.ini -ErrorAction SilentlyContinue)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $r -File -Recurse -Depth 3 -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(json|cfg|properties|toml|txt|ini)$' })) {
                 if ($f.FullName -match $skip -or $f.Length -gt 2MB) { continue }
                 $n++
                 $text = try { [IO.File]::ReadAllText($f.FullName) } catch { '' }
@@ -2075,9 +2075,11 @@ function Test-Bypass {
     # ---- 11. Minecraft logs that mention a cheat client
     & $try 'Minecraft logs' {
         $sigs = @($Script:Clients + $Script:StrongModules | ForEach-Object { [regex]::Escape($_) }) -join '|'
-        $rx = New-Object Text.RegularExpressions.Regex ("(?i)\b($sigs)\b|-javaagent|picked up \w*java\w*_options", 'Compiled')
-        $roots = "$env:APPDATA\.minecraft\logs", "$env:USERPROFILE\.lunarclient\logs", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs", "$env:APPDATA\PrismLauncher\logs", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\ModrinthApp\profiles", "$env:APPDATA\badlion client\logs"
-        $files = @(foreach ($r in $roots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -Include *.log, *.log.gz, *.txt -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $now.AddDays(-14) -and $_.Length -lt 40MB } } })
+        $rx = New-Object Text.RegularExpressions.Regex ("(?i)\b($sigs)\b|-javaagent|-agentpath|picked up \w*java\w*_options", 'Compiled')
+        # crash reports too: their stack trace names the classes that were running (also of a cheat that is deleted now)
+        $roots = "$env:APPDATA\.minecraft\logs", "$env:APPDATA\.minecraft\crash-reports", "$env:USERPROFILE\.lunarclient\logs", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs", "$env:APPDATA\PrismLauncher\logs", "$env:APPDATA\PrismLauncher\instances", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\ModrinthApp\profiles", "$env:APPDATA\badlion client\logs"
+        # (-Include does not filter together with -LiteralPath, so the names are filtered here)
+        $files = @(foreach ($r in $roots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(log|txt)(\.gz)?$' -and $_.LastWriteTime -gt $now.AddDays(-14) -and $_.Length -lt 40MB } } })
         $hitFiles = 0
         foreach ($f in $files) {
             $text = try {
@@ -2097,7 +2099,7 @@ function Test-Bypass {
             }
             if (-not $found.Count) { continue }
             $hitFiles++
-            $isClient = @($found.Keys | Where-Object { $_ -in $Script:Clients -or $_ -eq '-javaagent' -or $_ -like 'picked up*' }).Count
+            $isClient = @($found.Keys | Where-Object { $_ -in $Script:Clients -or $_ -in '-javaagent', '-agentpath' -or $_ -like 'picked up*' }).Count
             $l = if ($isClient) { 'FLAGGED' } else { 'WARNING' }
             $sample = ($found.Values | Select-Object -First 2 | ForEach-Object { if ($_.Length -gt 140) { $_.Substring(0, 140) + ' …' } else { $_ } }) -join ' | '
             & $add $l 'Minecraft logs' ('{0} ({1}) mentions {2}: {3}' -f $f.FullName, $f.LastWriteTime.ToString($fmt), (($found.Keys | Sort-Object) -join ', '), $sample)
@@ -2125,7 +2127,7 @@ function Test-Bypass {
         $isThere = { param([string]$n) $k = & $norm $n; $st = & $stem $n; if (-not $k) { return $true }; if ($cur.ContainsKey($k) -or $cur.ContainsKey($st)) { return $true }
             foreach ($c in $cur.Keys) { foreach ($x in $k, $st) { if ($c.Length -ge 3 -and $x.Length -ge 3 -and ($c.StartsWith($x) -or ($x.Length -ge 5 -and $x.StartsWith($c) -and $c.Length -ge 5))) { return $true } } }; return $false }
         $unlinked = @{}
-        $skip = '^(minecraft|java|fabricloader|fabric-loader|mixinextras|forge|neoforge|quilt_loader|lunar.*)$'
+        $skip = '^(minecraft|java|fabricloader|fabric-loader|mixinextras|forge|neoforge|quilt_loader|lunar.*|ichor.*|genesis.*)$'   # (ichor / genesis: Lunar's own loader)
         $gone = @{}   # name -> last time it was seen loaded / switched on
         $note = { param($name, $when, $how) $k = & $norm $name; if ($name -match $skip -or (& $isThere $name)) { return }
             if (-not $gone.ContainsKey($k) -or $gone[$k].When -lt $when) { $gone[$k] = @{ Name = $name; When = $when; How = $how } } }
@@ -2160,7 +2162,7 @@ function Test-Bypass {
         # Fabric / Quilt (vanilla launcher, Prism, MultiMC, Modrinth, CurseForge): "Loading 85 mods:" list in every game log
         $fabricRoots = "$env:APPDATA\.minecraft\logs", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs"
         $looseMods = @{}
-        $gameLogs = @(foreach ($r in $fabricRoots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 4 -File -Include *.log, *.log.gz -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since -and $_.Length -lt 40MB } } })
+        $gameLogs = @(foreach ($r in $fabricRoots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.log(\.gz)?$' -and $_.LastWriteTime -gt $since -and $_.Length -lt 40MB } } })
         foreach ($f in $gameLogs) {
             $lines = (& $read $f) -split "`r?`n"
             for ($i = 0; $i -lt $lines.Count; $i++) {
@@ -2181,6 +2183,19 @@ function Test-Bypass {
                 }
             }
         }
+        # crash reports list every mod that was loaded when the game crashed ("Fabric Mods:", two tabs = a mod, three = a jar inside it)
+        $crashRoots = "$env:APPDATA\.minecraft\crash-reports", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:USERPROFILE\curseforge\minecraft\Instances"
+        $crashes = @(foreach ($r in $crashRoots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -Filter 'crash-*.txt' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since } } })
+        foreach ($f in $crashes) {
+            $in = $false
+            foreach ($line in ((& $read $f) -split "`r?`n")) {
+                if ($line -match '^\s*Fabric Mods:\s*$') { $in = $true; continue }
+                if (-not $in) { continue }
+                if ($line -match '^\t\t([\w.-]+): .*?(\S+)\s*$' -and $line -notmatch '^\t\t\t') { & $note $Matches[1] $f.LastWriteTime ('loaded when the game crashed ({0})' -f $f.Name) }
+                elseif ($line -notmatch '^\t\t') { $in = $false }
+            }
+        }
+
         foreach ($u in ($unlinked.Values | Sort-Object { $_.When } -Descending | Select-Object -First 15)) {
             $hit = Get-ToolLevel (Split-Path $u.Path -Leaf)
             $lvl = if ($hit -and $hit[0] -eq 'FLAGGED') { 'FLAGGED' } else { 'WARNING' }
@@ -2382,6 +2397,67 @@ function Test-Bypass {
             }
         }
         if (-not $svc -and -not $boxes.Count) { & $add 'INFO' 'Sandbox' 'No Sandboxie installation or sandbox folder.' }
+    }
+
+    # ---- 20. Java crash logs (hs_err_pid*.log) and Windows error reports of javaw: both list the start options and
+    #          EVERY DLL that was loaded in the game when it crashed - an injected cheat DLL stays in there after it is deleted
+    & $try 'Crash logs' {
+        $okDll = '(?i)\\windows\\|\\program files( \(x86\))?\\(java|eclipse adoptium|microsoft|common files|nvidia|amd|intel)|\\jre\\|\\jdk|\\runtime\\|\\natives\\|lwjgl|\\\.lunarclient\\|\\\.minecraft\\|\\(prismlauncher|modrinthapp|curseforge|feather|badlion)\\|\\temp\\(lwjgl|jna|jni|natives|nativeloader)|\\discord|\\obs-studio|\\steam\\|nvidia|\\rtss|rivatuner|overwolf|medal'
+        $n = 0
+        $checkDll = { param([string]$dll, [string]$from, [datetime]$when)
+            $hit = Get-ToolLevel ([IO.Path]::GetFileName($dll))
+            if ($hit) { & $add $hit[0] 'Crash logs' ('{0} ({1}) shows {2} was loaded into Java (matches ''{3}''){4}.' -f $from, $when.ToString($fmt), $dll, $hit[1], $(if (Test-Path -LiteralPath $dll) { '' } else { ' - file is GONE now' })) }
+            elseif ($dll -match '(?i)\.dll$' -and $dll -notmatch $okDll) {
+                $lvl = if ($dll -match '(?i)\\(downloads|desktop|temp|appdata\\local\\temp)\\' -or -not (Test-Path -LiteralPath $dll)) { 'WARNING' } else { 'INFO' }
+                if ($lvl -ne 'INFO') { & $add $lvl 'Crash logs' ('{0} ({1}) shows an unusual DLL in Java: {2}{3}' -f $from, $when.ToString($fmt), $dll, $(if (Test-Path -LiteralPath $dll) { '' } else { ' - file is GONE now' })) }
+            } }
+        # JVM crash logs land in the game folder (its working directory)
+        $dirs = @("$env:APPDATA\.minecraft", $env:USERPROFILE) + @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
+        foreach ($d in ($dirs | Select-Object -Unique)) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $d -Recurse -Depth 1 -File -Filter 'hs_err_pid*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $now.AddDays(-30) })) {
+                $n++
+                $text = try { [IO.File]::ReadAllText($f.FullName) } catch { '' }
+                $args0 = [regex]::Match($text, '(?m)^jvm_args:\s*(.*)$').Groups[1].Value
+                if ($args0 -match '(?i)-javaagent\S*|-agentpath\S*|-agentlib:\S*|-Xbootclasspath\S*') { & $add 'FLAGGED' 'Crash logs' ('{0} ({1}): the game ran with {2}' -f $f.FullName, $f.LastWriteTime.ToString($fmt), $Matches[0]) }
+                foreach ($m in [regex]::Matches($text, '(?m)^0x[0-9a-f]+ - 0x[0-9a-f]+ \s*(\S.*\.dll)\s*$')) { & $checkDll $m.Groups[1].Value.Trim() $f.FullName $f.LastWriteTime }
+            }
+        }
+        # Windows error reports (crash / hang of javaw): LoadedModule[n]=<path>
+        foreach ($wd in "$env:ProgramData\Microsoft\Windows\WER\ReportArchive", "$env:ProgramData\Microsoft\Windows\WER\ReportQueue", "$env:LOCALAPPDATA\Microsoft\Windows\WER\ReportArchive", "$env:LOCALAPPDATA\Microsoft\Windows\WER\ReportQueue") {
+            foreach ($rd in @(Get-ChildItem -LiteralPath $wd -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)^App(Crash|Hang)_javaw?\.exe' -and $_.LastWriteTime -gt $now.AddDays(-30) })) {
+                $wer = Join-Path $rd.FullName 'Report.wer'
+                if (-not (Test-Path -LiteralPath $wer)) { continue }
+                $n++
+                $text = try { [IO.File]::ReadAllText($wer) } catch { '' }
+                foreach ($m in [regex]::Matches($text, '(?m)^LoadedModule\[\d+\]=(.+?)\s*$')) { & $checkDll $m.Groups[1].Value $wer $rd.LastWriteTime }
+            }
+        }
+        & $add 'INFO' 'Crash logs' ('Read {0} Java crash log(s) / Windows error report(s) of Java from the last 30 days.' -f $n)
+    }
+
+    # ---- 21. USB drives: cheats are kept on a stick and pulled out before the screenshare. Windows logs every disk that is
+    #          connected (Partition/Diagnostic 1006) with model, serial and size.
+    & $try 'USB drives' {
+        $ev = @(Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-Partition/Diagnostic'; Id = 1006; StartTime = $now.AddDays(-14) } -ErrorAction SilentlyContinue)
+        $usb = @{}
+        foreach ($e in $ev) {
+            $d = @{}; foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
+            if ($d.BusType -ne '7') { continue }   # 7 = USB
+            $key = '{0}|{1}' -f $d.Model, $d.SerialNumber
+            if (-not $usb.ContainsKey($key) -or $usb[$key].Last -lt $e.TimeCreated) {
+                $cap = [double]('0' + $d.Capacity)
+                $usb[$key] = @{ Model = ('{0} {1}' -f $d.Manufacturer, $d.Model).Replace('NULL', '').Trim(); Serial = $d.SerialNumber; Size = $(if ($cap -gt 0) { '{0:n1} GB' -f ($cap / 1GB) } else { $null }); Last = $e.TimeCreated }
+            }
+        }
+        $now2 = @(Get-CimInstance Win32_DiskDrive -ErrorAction SilentlyContinue | Where-Object { $_.InterfaceType -eq 'USB' -or $_.PNPDeviceID -match '^USBSTOR' })
+        foreach ($u in ($usb.Values | Sort-Object { $_.Last } -Descending)) {
+            $here = @($now2 | Where-Object { $_.Model -and $u.Model -and ($_.Model -like "*$($u.Model.Split(' ')[-1])*") }).Count -gt 0
+            $txt = 'USB drive "{0}"{1} was connected, last seen {2} ({3})' -f $u.Model, $(if ($u.Size) { " ($($u.Size))" } else { '' }), $u.Last.ToString($fmt), (& $ago $u.Last)
+            if ($here) { & $add 'INFO' 'USB drives' ($txt + ' - it is connected now; jars on it are checked in "Loose jars".') }
+            elseif ($u.Last -gt $now.AddHours(-24)) { & $add 'WARNING' 'USB drives' ($txt + ' and is NOT connected now. Cheats are often kept on a stick and pulled out before the check - ask for it.') }
+            else { & $add 'INFO' 'USB drives' ($txt + '.') }
+        }
+        if (-not $usb.Count) { & $add 'INFO' 'USB drives' ('No USB drive was connected in the last 14 days ({0} disk events checked).' -f $ev.Count) }
     }
 
     if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Bypass' 'No signs that traces were switched off, cleared or hidden.' }
