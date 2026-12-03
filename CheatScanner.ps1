@@ -304,11 +304,13 @@ public static class JarScanner {
     // Game methods a mixin can hook. Fabric intermediary names (method_NNNN) are the same in every 1.14+ version and are
     // never renamed by obfuscators, because the game itself has to find them. Mojang names cover unobfuscated versions.
     static readonly string[] HookTok  = { "method_1536", "method_1583", "method_2918", "method_7261", "method_5871", "method_3190",
-                                          "startAttack", "continueAttack", "startUseItem", "getAttackStrengthScale", "getPickRadius" };
+                                          "startAttack", "continueAttack", "startUseItem", "getAttackStrengthScale", "getPickRadius",
+                                          "method_11132", "method_11124", "handleSetEntityMotion", "handleExplosion", "method_10743" };
     static readonly string[] HookName = { "doAttack (left click)", "doItemUse (right click)", "attackEntity (hitting a player)", "getAttackCooldownProgress (hit cooldown)",
                                           "getTargetingMargin (hitbox size)", "updateTargetedEntity (reach)",
-                                          "doAttack (left click)", "doAttack (left click)", "doItemUse (right click)", "getAttackCooldownProgress (hit cooldown)", "getTargetingMargin (hitbox size)" };
-    static readonly bool[] HookClick  = { true, true, false, false, false, false, true, true, true, false, false };
+                                          "doAttack (left click)", "doAttack (left click)", "doItemUse (right click)", "getAttackCooldownProgress (hit cooldown)", "getTargetingMargin (hitbox size)",
+                                          "onEntityVelocityUpdate (knockback)", "onExplosion (knockback)", "onEntityVelocityUpdate (knockback)", "onExplosion (knockback)", "ClientConnection.send (outgoing packets)" };
+    static readonly bool[] HookClick  = { true, true, false, false, false, false, true, true, true, false, false, false, false, false, false, false };
     static readonly Regex[] HookRx = BuildHooks();
     static Regex[] BuildHooks() {
         var a = new Regex[HookTok.Length];
@@ -592,13 +594,19 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null, $Mojang = $null) {
         if ($r.NestedAgent -and $name -notmatch "(?i)$Script:AgentLibs") { $score += 40; $reasons.Add(('A jar inside this mod is a java agent (built to be injected): {0}' -f $r.NestedAgent)) }
         # mixins on the game's attack code: names like method_1536 survive any obfuscator, so this also finds renamed / unknown clients
         if ($r.Hooks.Count) {
-            $hookTxt = (@($r.Hooks | Sort-Object) -join ', ')
+            $kb = @($r.Hooks | Where-Object { $_ -match 'knockback' } | Sort-Object -Unique)
+            $atk = @($r.Hooks | Where-Object { $_ -notmatch 'knockback|outgoing packets' } | Sort-Object)
+            $pkt = @($r.Hooks | Where-Object { $_ -match 'outgoing packets' })
             if ($r.ClickInvokers.Count) {
                 $score += 40; $reasons.Add(('Can click by itself: a mixin invoker calls the game''s {0} directly - this is how autoclickers and triggerbots attack without the mouse (e.g. {1}).' -f (@($r.ClickInvokers | Sort-Object) -join ' / '), $r.ClickExample))
-            } else {
-                $score += 15; $reasons.Add(('Changes the game''s attack code with mixins: {0} (e.g. {1}). Normal for some combat / animation mods, needed by triggerbot, reach and hitbox cheats.' -f $hookTxt, $r.HookExample))
+            } elseif ($atk.Count) {
+                $score += 15; $reasons.Add(('Changes the game''s attack code with mixins: {0} (e.g. {1}). Normal for some combat / animation mods, needed by triggerbot, reach and hitbox cheats.' -f ($atk -join ', '), $r.HookExample))
             }
-            if (([string]$r.ModId).ToLowerInvariant() -in $Script:KnownMods -and $r.ModId -notmatch '^fabric') {
+            if ($kb.Count) {
+                $score += 30; $reasons.Add(('Changes how the server''s knockback is applied: {0}. That is what Velocity / Anti-Knockback cheats hook; normal mods almost never touch it.' -f ($kb -join ', ')))
+            }
+            if ($pkt.Count -and ($kb.Count -or $atk.Count)) { $reasons.Add('Also hooks every packet the game sends (ClientConnection.send) - used for Blink / FakeLag, but also by protocol and replay mods.') }
+            if (([string]$r.ModId).ToLowerInvariant() -in $Script:KnownMods -and $r.ModId -notmatch '^fabric' -and ($atk.Count -or $kb.Count)) {
                 $score += 30; $reasons.Add(('Says it is "{0}", a performance / visual / utility mod that has no reason to touch the attack code.' -f $r.ModId))
             }
         }
@@ -1016,7 +1024,7 @@ function Test-System {
         @{ Name = 'AppData'; Path = $env:APPDATA; Depth = 0 }
     )
     foreach ($pl in $places) {
-        if (-not (Test-Path -LiteralPath $pl.Path)) { continue }
+        if (-not $pl.Path -or -not (Test-Path -LiteralPath $pl.Path)) { continue }
         $items = Get-ChildItem -LiteralPath $pl.Path -Recurse -Depth $pl.Depth -Force -ErrorAction SilentlyContinue |
             Where-Object { $_.PSIsContainer -or $_.Extension -in '.exe', '.jar', '.dll', '.zip', '.rar', '.7z', '.ahk', '.bat', '.msi' }
         foreach ($i in $items) {
@@ -1027,6 +1035,47 @@ function Test-System {
             & $add $lvl $pl.Name ("{0}  matches '{1}', changed {2}" -f $i.FullName, $hit[1], $when)
         }
     }
+
+    # ---- settings left behind by cheat clients: the config folder stays when the jar is deleted,
+    #      and its "last changed" time says when the cheat was last running
+    try {
+        $games = New-Object 'System.Collections.Generic.HashSet[string]' ([StringComparer]::OrdinalIgnoreCase)
+        foreach ($g in "$env:APPDATA\.minecraft", "$env:APPDATA\.feather", "$env:APPDATA\.tlauncher") { if (Test-Path -LiteralPath $g) { [void]$games.Add($g) } }
+        foreach ($fo in @(Find-ModFolders | Where-Object Kind -eq 'mods')) { $gd = Split-Path $fo.Path; if ($gd -and (Test-Path -LiteralPath $gd)) { [void]$games.Add($gd) } }
+        # folder names cheat clients use for their settings (short names that are not in the client list)
+        $cfgNames = '^(wurst|meteorclient|liquidbounce|fdpclient|cyemer|prestige|prestigeclient|grimclient|thunderhack|rusherhack|bleachhack|aristois|novoline|tenacity|astolfo|exhibition|konas|kamiblue|catlean|nursultan|wexside|akrien|voil|apexx|scrimclient)$'
+        $strongFlat = @($Script:StrongModules | ForEach-Object { $_ -replace '[\s_.-]', '' } | Select-Object -Unique)
+        $modsIn = { param($file)
+            if ($file.Length -gt 2MB -or $file.Extension -notmatch '^(\.(json|json5|txt|cfg|toml|properties|ya?ml|conf|ini|xml|nbt))?$') { return @() }
+            $flat = try { ([IO.File]::ReadAllText($file.FullName)).ToLowerInvariant() -replace '[\s_.-]', '' } catch { '' }
+            @($strongFlat | Where-Object { $flat.Contains($_) }) }
+        $done = @{}; $nChecked = 0
+        foreach ($gd in $games) {
+            $top = @(Get-ChildItem -LiteralPath $gd -Force -ErrorAction SilentlyContinue)
+            $cfg = @(Get-ChildItem -LiteralPath (Join-Path $gd 'config') -Force -ErrorAction SilentlyContinue)
+            foreach ($i in ($top + $cfg)) {
+                if ($done.ContainsKey($i.FullName)) { continue }; $done[$i.FullName] = 1
+                $flatName = ($(if ($i.PSIsContainer) { $i.Name } else { $i.BaseName })).ToLowerInvariant() -replace '[\s_.-]', ''
+                $byName = $flatName -match $cfgNames -or (Find-Hits $i.Name $Script:Clients).Count -gt 0
+                $inConfig = $cfg -contains $i
+                if (-not $byName -and -not $inConfig) { continue }   # only the config folder is read; other game folders only by name
+                $files = if ($i.PSIsContainer) { @(Get-ChildItem -LiteralPath $i.FullName -Recurse -Depth 3 -File -Force -ErrorAction SilentlyContinue | Select-Object -First 300) } else { @($i) }
+                $found = @{}; $newest = $i.LastWriteTime; $best = $null; $bestN = 0
+                foreach ($f in $files) {
+                    $nChecked++
+                    if ($f.LastWriteTime -gt $newest) { $newest = $f.LastWriteTime }
+                    $m = & $modsIn $f
+                    foreach ($x in $m) { $found[$x] = 1 }
+                    if ($m.Count -gt $bestN) { $bestN = $m.Count; $best = $f }
+                }
+                if (-not $byName -and $found.Count -lt 3) { continue }
+                $modTxt = if ($found.Count) { ' Cheat modules in its settings: ' + ((@($found.Keys | Sort-Object) | Select-Object -First 12) -join ', ') + $(if ($best -and $best.FullName -ne $i.FullName) { ' (e.g. in ' + $best.Name + ', changed ' + $best.LastWriteTime.ToString('yyyy-MM-dd HH:mm') + ')' } else { '' }) + '.' } else { '' }
+                $why = if ($byName) { 'Settings of a cheat client' } else { 'Settings file full of cheat modules' }
+                & $add 'FLAGGED' 'Cheat configs' ('{0} left behind: {1} - last changed {2}.{3} These stay when the cheat jar is deleted; the time shows when it was last used.' -f $why, $i.FullName, $newest.ToString('yyyy-MM-dd HH:mm'), $modTxt)
+            }
+        }
+        & $add 'INFO' 'Cheat configs' ('Looked for cheat settings in {0} game folder(s), {1} file(s) read.' -f $games.Count, $nChecked)
+    } catch { & $add 'INFO' 'Cheat configs' ('Could not check: ' + $_.Exception.Message) }
 
     # ---- programs that ran recently (Windows Prefetch, admin only)
     $pf = Join-Path $env:WINDIR 'Prefetch'
