@@ -443,7 +443,7 @@ function Get-ModrinthInfo([string[]]$Hashes) {
     return $out
 }
 
-function Test-ModJar([string]$Path, $Scan, $Mr = $null) {
+function Test-ModJar([string]$Path, $Scan, $Mr = $null, $Mojang = $null) {
     $name = [IO.Path]::GetFileName($Path)
     $reasons = New-Object System.Collections.Generic.List[string]
     $r = if ($Scan) { $Scan } else { [JarScanner]::StrongNames = [string[]]$Script:StrongModules; [JarScanner]::Scan($Path, $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators) }
@@ -456,7 +456,7 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null) {
     $strong = @($r.Modules | Where-Object { $_ -in $Script:StrongModules } | Sort-Object)
     $weak = @($r.Modules | Where-Object { $_ -in $Script:WeakModules } | Sort-Object)
 
-    $score = 0
+    $score = 0; $verified = $false
     if ($r.Clients.Count) { $score += 100; $reasons.Add('Known cheat client: ' + (($r.Clients | Sort-Object) -join ', ')) }
     if ($r.Layout) { $score += 60; $reasons.Add('Cheat client folder layout (module categories like combat / movement): ' + $r.Layout) }
     $agentHits = @($r.Inject | Where-Object { $_ -in 'premain', 'agentmain', 'com/sun/tools/attach', 'virtualmachine.attach', 'loadagent', 'createremotethread', 'writeprocessmemory' })
@@ -471,6 +471,23 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null) {
         # Mojang ships the game with short class names, so obfuscation and common words say nothing here.
         $reasons.Insert(0, ('Minecraft game jar ({0} classes). Mojang''s code is skipped; only code added to it is checked.' -f $r.Classes))
         if ($r.ExtraClasses) { $score += 70; $reasons.Add(('Game jar was modified: {0} class(es) added outside Minecraft''s own code, e.g. {1}' -f $r.ExtraClasses, $r.ExtraExample)) }
+        if ($Mojang -and $Mojang.Official) {
+            if ($Mojang.Match) {
+                $score = 0; $verified = $true
+                $reasons.Insert(0, ('VERIFIED: byte-for-byte the official Mojang file of Minecraft {0} (SHA-1 matches Mojang''s server). Nothing was added or changed.' -f $Mojang.Id))
+            } else {
+                $score += 100
+                $reasons.Add(('NOT the official Mojang file: Minecraft {0} from Mojang has SHA-1 {1}, this one has {2}. The game code was changed - a cheat can patch Mojang''s own classes, which the class check cannot see.' -f $Mojang.Id, $Mojang.Official, $Mojang.Local))
+            }
+        } elseif ($Mojang -and $Mojang.Unknown) {
+            if ($Mojang.Id -match '(?i)fabric|forge|optifine|quilt|neoforge|lunar|badlion|feather|labymod|liteloader') {
+                $reasons.Add(('Version "{0}" is a mod loader / launcher version, not a plain Mojang one.' -f $Mojang.Id))
+            } else {
+                $score += 30; $reasons.Add(('Version "{0}" is not a Mojang version name and not a known mod loader - a custom or renamed client. Look at what it is.' -f $Mojang.Id))
+            }
+        } elseif ($Mojang -and $Mojang.Offline) {
+            $reasons.Add('Could not reach Mojang to compare this game jar with the official file (no internet).')
+        }
     } else {
         if ($r.Classes -ge 30 -and $shortRatio -ge 0.5) { $score += 35; $reasons.Add(('Heavily obfuscated: {0} of {1} classes have 1-2 letter names' -f $r.ShortClasses, $r.Classes)) }
         elseif ($r.Classes -ge 30 -and $shortRatio -ge 0.25) { $score += 15; $reasons.Add(('Partly obfuscated: {0} of {1} classes have 1-2 letter names' -f $r.ShortClasses, $r.Classes)) }
@@ -508,7 +525,7 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null) {
     }
 
     # ---- Modrinth: is this the official file, or a copy that only uses a known name?
-    $verified = $false
+    # ($verified is set at the top; a Mojang-verified game jar keeps it)
     if (-not $r.Vanilla -and $r.LoaderFiles.Count) {
         # works offline: famous open-source mods are never obfuscated, so an obfuscated "lithium" / "sodium" is a cheat wearing its name
         $knownId = ([string]$r.ModId).ToLowerInvariant() -in $Script:KnownMods
@@ -547,7 +564,32 @@ function Get-ModResults([string]$Folder) {
     [JarScanner]::StrongNames = [string[]]$Script:StrongModules
     $scans = [JarScanner]::ScanMany($paths, $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators)
     $mr = Get-ModrinthInfo @($scans | ForEach-Object { $_.Sha1 })
-    for ($i = 0; $i -lt $paths.Count; $i++) { Test-ModJar $paths[$i] $scans[$i] $mr[[string]$scans[$i].Sha1] }
+    for ($i = 0; $i -lt $paths.Count; $i++) {
+        $mj = if ($scans[$i].Vanilla) { Get-MojangInfo $paths[$i] } else { $null }
+        Test-ModJar $paths[$i] $scans[$i] $mr[[string]$scans[$i].Sha1] $mj
+    }
+}
+
+# Game jars are compared with Mojang's own SHA-1 for that version (from Mojang's version manifest).
+# A jar whose Mojang classes were patched in place cannot be seen by the class check, but its hash changes.
+$Script:MojangManifest = $null; $Script:MojangVersions = @{}
+function Get-MojangInfo([string]$JarPath) {
+    try {
+        # versions\<id>\<id>.jar - the id is the folder name; the version file may say which Mojang version it really is
+        $id = Split-Path (Split-Path $JarPath) -Leaf
+        $json = Join-Path (Split-Path $JarPath) "$id.json"
+        if (Test-Path -LiteralPath $json) { $j = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json; if ($j.jar) { $id = $j.jar } elseif ($j.inheritsFrom) { $id = $j.inheritsFrom } elseif ($j.id) { $id = $j.id } }
+        if ($null -eq $Script:MojangManifest) {
+            $Script:MojangManifest = try { Invoke-RestMethod 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json' -TimeoutSec 15 -UserAgent 'liquid-ss-tool/1.0' } catch { $false }
+        }
+        if (-not $Script:MojangManifest) { return @{ Id = $id; Offline = $true } }
+        $v = $Script:MojangManifest.versions | Where-Object id -eq $id | Select-Object -First 1
+        if (-not $v) { return @{ Id = $id; Unknown = $true } }   # not a Mojang version name (custom / renamed client)
+        if (-not $Script:MojangVersions.ContainsKey($id)) { $Script:MojangVersions[$id] = Invoke-RestMethod $v.url -TimeoutSec 15 -UserAgent 'liquid-ss-tool/1.0' }
+        $official = [string]$Script:MojangVersions[$id].downloads.client.sha1
+        $local = (Get-FileHash -LiteralPath $JarPath -Algorithm SHA1).Hash.ToLowerInvariant()
+        return @{ Id = $id; Official = $official; Local = $local; Match = ($official -eq $local) }
+    } catch { return $null }
 }
 
 # Folders where Minecraft launchers keep mods and installed versions (hacked clients often live in "versions").
