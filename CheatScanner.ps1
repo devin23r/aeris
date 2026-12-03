@@ -1145,6 +1145,75 @@ function Test-System {
         }
     } catch { }
 
+    # ---- click scripts: an autoclicker does not need a cheat program - an AutoHotkey script or a mouse-software
+    #      Lua script / macro that repeats the left click does the same, and the file names look harmless
+    try {
+        $lat = [Text.Encoding]::GetEncoding(28591)
+        $readText = { param([string]$p) try { $fs = New-Object IO.FileStream($p, 'Open', 'Read', 'ReadWrite, Delete'); $buf = New-Object byte[] ([Math]::Min($fs.Length, 8MB)); [void]$fs.Read($buf, 0, $buf.Length); $fs.Close(); $lat.GetString($buf) } catch { '' } }
+        # AutoHotkey: script files in the usual places + the script of every running AutoHotkey
+        $ahkRoots = if ($Script:ClickRoots) { $Script:ClickRoots } else { @((Join-Path $env:USERPROFILE 'Downloads'), [Environment]::GetFolderPath('Desktop'), [Environment]::GetFolderPath('MyDocuments'), (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Startup'), $env:TEMP) }
+        $ahk = @{}
+        foreach ($r in $ahkRoots) { if ($r -and (Test-Path -LiteralPath $r)) { Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -Force -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.ahk$' } | Select-Object -First 500 | ForEach-Object { $ahk[$_.FullName] = 'file' } } }
+        foreach ($p in @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)autohotkey' })) {
+            foreach ($m in [regex]::Matches([string]$p.CommandLine, '"([^"]+\.ahk)"|(\S+\.ahk)')) { $ahk[$m.Groups[1].Value + $m.Groups[2].Value] = "running now (PID $($p.ProcessId))" }
+        }
+        $nAhk = 0
+        foreach ($f in $ahk.Keys) {
+            $t = & $readText $f; if (-not $t) { continue }; $nAhk++
+            $click = $t -match '(?im)^\s*(Click\b|MouseClick\b|Send(Input|Play|Event)?[\s,(]+[^\r\n]*\{\s*(L|R)?Button|ControlClick\b|DllCall\([^\r\n]*mouse_event)'
+            $loop = $t -match '(?im)\b(Loop\b|While\b|SetTimer\b)'
+            if (-not ($click -and $loop)) { continue }
+            $why = New-Object System.Collections.Generic.List[string]
+            if ($t -match '(?i)GetKeyState\(\s*"?[LR]Button|GetKeyState,\s*\w+,\s*[LR]Button|~?\*?[LR]Button::') { $why.Add('clicks while a mouse button is held') }
+            if ($t -match '(?i)\bRandom\b') { $why.Add('random delays (to look human)') }
+            if ($t -match '(?i)javaw|minecraft|lunar|badlion|feather') { $why.Add('made for Minecraft') }
+            $lvl = if ($why.Count) { 'FLAGGED' } else { 'WARNING' }
+            $st = if ($ahk[$f] -ne 'file') { ', ' + $ahk[$f] } else { ', changed ' + (Get-Item -LiteralPath $f -Force).LastWriteTime.ToString('yyyy-MM-dd HH:mm') }
+            & $add $lvl 'Click scripts' ('AutoHotkey script that clicks in a loop (autoclicker){0}: {1}{2}' -f $(if ($why.Count) { ' - ' + ($why -join ', ') } else { '' }), $f, $st)
+        }
+        # Logitech G HUB / Gaming Software: Lua scripts and macros live in the settings database / profiles
+        $lg = if ($Script:GHubFiles) { $Script:GHubFiles } else { @("$env:LOCALAPPDATA\LGHUB\settings.db", "$env:LOCALAPPDATA\LGHUB\settings.db-wal") + @(Get-ChildItem -LiteralPath "$env:LOCALAPPDATA\LGHUB\scripts", "$env:LOCALAPPDATA\Logitech\Logitech Gaming Software\profiles" -Recurse -File -Force -ErrorAction SilentlyContinue | ForEach-Object FullName) }
+        $lgHits = @{}
+        foreach ($f in $lg) {
+            if (-not (Test-Path -LiteralPath $f)) { continue }
+            $t = & $readText $f; if (-not $t) { continue }
+            foreach ($m in [regex]::Matches($t, '(?i)PressAndReleaseMouseButton\s*\(\s*1\s*\)|PressMouseButton\s*\(\s*1\s*\)')) {
+                $w = $t.Substring([Math]::Max(0, $m.Index - 1500), [Math]::Min(3000, $t.Length - [Math]::Max(0, $m.Index - 1500)))
+                if ($w -match '(?i)\b(repeat|while|for)\b' -and $w -match '(?i)IsMouseButtonPressed|OnEvent') { $lgHits['lua'] = $f }
+            }
+            if ($t -match '(?i)MoveMouseRelative\s*\(' -and $t -match '(?i)IsMouseButtonPressed\s*\(\s*1\s*\)') { $lgHits['jitter'] = $f }
+            foreach ($m in [regex]::Matches($t, '"macro"\s*:\s*\{')) {
+                $w = $t.Substring($m.Index, [Math]::Min(4000, $t.Length - $m.Index))
+                $w = $w.Substring(0, $(if (($e = $w.IndexOf('"attribute"', 10)) -gt 0) { $e } else { $w.Length }))
+                if ($w -match '(?i)"(LEFT|BUTTON_?1|LEFT_?BUTTON|MOUSE_?LEFT|LMB)"' -and $w -match '(?i)REPEAT|TOGGLE|WHILE_?HOLD') { $lgHits['macro'] = $f }
+            }
+        }
+        if ($lgHits['lua']) { & $add 'FLAGGED' 'Click scripts' ('Logitech mouse Lua script clicks the left button in a loop (autoclicker): {0}' -f $lgHits['lua']) }
+        if ($lgHits['jitter']) { & $add 'WARNING' 'Click scripts' ('Logitech mouse Lua script moves the mouse while the left button is held (jitter / recoil script): {0}' -f $lgHits['jitter']) }
+        if ($lgHits['macro']) { & $add 'WARNING' 'Click scripts' ('Logitech G HUB macro repeats / toggles a left click - a hardware autoclicker. Open G HUB and look at the macros: {0}' -f $lgHits['macro']) }
+        & $add 'INFO' 'Click scripts' ('Checked {0} AutoHotkey script(s) and {1} Logitech settings / script file(s).' -f $nAhk, @($lg | Where-Object { Test-Path -LiteralPath $_ }).Count)
+    } catch { & $add 'INFO' 'Click scripts' ('Could not check: ' + $_.Exception.Message) }
+
+    # ---- DNS cache: web sites looked up in the last hours (cheat shops / client sites), also after the browser history was wiped
+    try {
+        $dns = if ($Script:DnsNames) { $Script:DnsNames } else { @(Get-DnsClientCache -ErrorAction Stop | ForEach-Object { [string]$_.Entry } | Select-Object -Unique) }
+        $cheatDom = [ordered]@{ 'vape.gg' = 'Vape'; 'manthe.industries' = 'Vape'; 'intent.store' = 'Intent (Novoline / Rise loader)'; 'riseclient.com' = 'Rise'; 'meteorclient.com' = 'Meteor'
+            'liquidbounce.net' = 'LiquidBounce'; 'ccbluex.net' = 'LiquidBounce'; 'wurstclient.net' = 'Wurst'; 'aristois.net' = 'Aristois'; 'impactclient.net' = 'Impact'; 'futureclient.net' = 'Future'
+            'sigmaclient.info' = 'Sigma'; 'novoline.wtf' = 'Novoline'; 'slinky.gg' = 'Slinky'; 'entropy.club' = 'Entropy'; 'doomsdayclient.com' = 'Doomsday'; 'prestigeclient.vip' = 'Prestige' }
+        $toolDom = [ordered]@{ 'cheatengine.org' = 'Cheat Engine'; 'unknowncheats.me' = 'cheat forum'; 'mpgh.net' = 'cheat forum'; 'elitepvpers.com' = 'cheat forum'; 'thealtening.com' = 'alt accounts (ban evasion)'; 'easymc.io' = 'alt accounts (ban evasion)' }
+        $clientRx = '^(' + ((@($Script:Clients) | Where-Object { $_ -match '^[a-z0-9]{4,}$' } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')client$'
+        $hits = @{}
+        foreach ($d in $dns) {
+            $d = $d.ToLowerInvariant().TrimEnd('.')
+            $base = ($d -split '\.')[-2..-1] -join '.'
+            if ($cheatDom.Contains($base)) { $hits[$base] = @('FLAGGED', "cheat client site ($($cheatDom[$base]))", $d) }
+            elseif ($toolDom.Contains($base)) { $hits[$base] = @('WARNING', $toolDom[$base], $d) }
+            elseif ($clientRx -ne '^()client$' -and ($d -split '\.')[-2] -match $clientRx) { $hits[$base] = @('FLAGGED', 'cheat client site', $d) }
+        }
+        foreach ($h in $hits.Values) { & $add $h[0] 'Web sites' ('{0} was opened recently - {1}. (Windows DNS cache: kept for minutes to hours, also after the browser history was cleared.)' -f $h[2], $h[1]) }
+        & $add 'INFO' 'Web sites' $(if ($dns.Count) { "Checked $($dns.Count) recently opened web addresses (DNS cache)." } else { 'DNS cache is empty: it was flushed (ipconfig /flushdns) or could not be read.' })
+    } catch { & $add 'INFO' 'Web sites' ('Could not read the DNS cache: ' + $_.Exception.Message) }
+
     if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'System' 'No cheat tools, injectors or autoclickers found.' }
     return , $out
 }
@@ -1617,6 +1686,7 @@ function Find-BypassCommands([string[]]$Lines, [string]$Source) {
         @('FLAGGED', '\bwevtutil(\.exe)?\s+(cl|clear-log|sl|set-log)\b|\b(clear|remove|limit)-eventlog\b', 'clears or changes an event log'),
         @('FLAGGED', '\bfsutil(\.exe)?\s+usn\s+deletejournal\b', 'deletes the NTFS file journal (list of changed / deleted files)'),
         @('FLAGGED', '\b(del|erase|rd|rmdir|remove-item|ri|rm)\b.*\\prefetch\b', 'deletes Prefetch files (list of started programs)'),
+        @('WARNING', '\bipconfig(\.exe)?\s+[/-]flushdns\b|\bclear-dnsclientcache\b', 'clears the DNS cache (list of recently opened web sites)'),
         @('FLAGGED', '\b(reg(\.exe)?\s+delete|remove-item(property)?|clear-item(property)?|rp)\b.*(\\bam\b|userassist|muicache|recentdocs|bagmru|shellbags|appcompatcache|compatibility assistant|\\recent\b)', 'deletes program-run traces'),
         @('FLAGGED', '\b(reg(\.exe)?\s+add|set-itemproperty|new-itemproperty|sp)\b.*(start_trackprogs|start_trackdocs|enableprefetcher|enablesuperfetch)', 'switches off Windows activity tracking'),
         @('FLAGGED', '\bclear-history\b|historysavestyle\s+savenothing|\b(remove-item|del|erase|clear-content|set-content|ri|rm)\b.*consolehost_history', 'clears the PowerShell command history'),
@@ -2374,7 +2444,7 @@ function Test-Bypass {
 
     # ---- 16. Run box (Win+R) and Explorer address bar: bypass guides open Prefetch / Temp / Recent / services by hand
     & $try 'Typed commands' {
-        $bypassRx = '(?i)prefetch|%temp%|\\temp\b|^temp$|shell:recent|\\recent\b|^recent$|appcompat|\\pca\b|eventvwr|wevtutil|services\.msc|regedit|fsutil|usn|\bsc(\.exe)?\s+(stop|config)|taskkill|vssadmin|cleanmgr|recycle|bam\b|sysmain|journal'
+        $bypassRx = '(?i)prefetch|%temp%|\\temp\b|^temp$|shell:recent|\\recent\b|^recent$|appcompat|\\pca\b|eventvwr|wevtutil|services\.msc|regedit|fsutil|usn|\bsc(\.exe)?\s+(stop|config)|taskkill|vssadmin|cleanmgr|recycle|bam\b|sysmain|journal|flushdns'
         $n = 0
         foreach ($src in @(@{ Key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\RunMRU'; Name = 'Run box (Win+R)'; Rx = '^[a-z]$' },
                            @{ Key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\TypedPaths'; Name = 'Explorer address bar'; Rx = '^url\d+$' })) {
@@ -2394,8 +2464,7 @@ function Test-Bypass {
 
     # ---- 17. Explorer folder history (shellbags): Windows remembers every folder that was opened in Explorer,
     #          also after the folder was deleted - a cheat folder opened once stays here
-    & $try 'Folder history' {
-        $root = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU'
+    # shell item names (used by the folder history and the file dialog history)
         $known = @{ '374DE290-123F-4565-9164-39C4925E467B' = 'Downloads'; '088E3905-0323-4B02-9826-5D99428E115F' = 'Downloads'; '20D04FE0-3AEA-1069-A2D8-08002B30309D' = 'This PC'
                     'B4BFCC3A-DB2C-424C-B029-7FE99A87C641' = 'Desktop'; 'F42EE2D3-909F-4907-8871-4C22FC0BF756' = 'Documents'; 'D3162B92-9365-467A-956B-92703ACA08AF' = 'Documents'
                     '59031A47-3F72-44A7-89C5-5595FE6B30EE' = $env:USERPROFILE; '24AD3AD4-A569-4530-98E1-AB02F9417AA8' = 'Pictures'; 'F86FA3AB-70D2-4FC7-9C99-FCBF05467F3A' = 'Videos' }
@@ -2415,6 +2484,18 @@ function Test-Bypass {
             }
             if (($t -band 0x70) -ne 0x30) { return $null }
             return [Text.Encoding]::Default.GetString($b, 14, $e - 14) }
+        $fixName = { param([string]$path) if ($path -eq 'Downloads') { Join-Path $env:USERPROFILE 'Downloads' } elseif ($path -eq 'Desktop') { [Environment]::GetFolderPath('Desktop') } elseif ($path -eq 'Documents') { [Environment]::GetFolderPath('MyDocuments') } else { $path } }
+        $pidlPath = { param([byte[]]$b, [int]$off)   # a PIDL = list of shell items [size][data] ending with size 0
+            $path = ''
+            while ($off + 2 -le $b.Length) {
+                $sz = [BitConverter]::ToUInt16($b, $off); if ($sz -lt 3 -or $off + $sz -gt $b.Length) { break }
+                $nm = try { & $itemName ([byte[]]$b[$off..($off + $sz - 1)]) } catch { $null }
+                if ($nm) { $path = if (-not $path -or $path -eq 'This PC') { & $fixName $nm } elseif ($path.EndsWith('\')) { $path + $nm } else { $path + '\' + $nm } }
+                $off += $sz
+            }
+            $path }
+    & $try 'Folder history' {
+        $root = 'HKCU:\Software\Classes\Local Settings\Software\Microsoft\Windows\Shell\BagMRU'
         $all = New-Object System.Collections.Generic.List[string]
         $walk = { param($key, [string]$prefix, [int]$depth)
             if ($depth -gt 12) { return }
@@ -2444,6 +2525,54 @@ function Test-Bypass {
             & $add 'WARNING' 'Folder history' ('Explorer''s folder history has only {0} entries although Windows is from {1} - it was cleared (ShellBags cleaner / registry edit).' -f $all.Count, $installed.ToString('yyyy-MM-dd'))
         }
         & $add 'INFO' 'Folder history' ('Read {0} folders that were opened in Explorer (also deleted ones).' -f $all.Count)
+    }
+
+    # ---- 17b. File dialog history: Windows remembers every file chosen in an Open / Save window (per extension) and which
+    #           program showed the window - a DLL injector asks for the DLL, a Java injector for the jar
+    & $try 'File dialogs' {
+        $entries = if ($Script:DialogEntries) { $Script:DialogEntries } else {
+            $cd = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\ComDlg32'
+            $order = { param($k) $l = $k.GetValue('MRUListEx'); if ($l -is [byte[]]) { for ($i = 0; $i + 3 -lt $l.Length; $i += 4) { $v = [BitConverter]::ToInt32($l, $i); if ($v -ge 0) { [string]$v } } } }
+            foreach ($ek in @(Get-ChildItem -LiteralPath "$cd\OpenSavePidlMRU" -ErrorAction SilentlyContinue)) {
+                $k = Get-Item -LiteralPath $ek.PSPath; $rank = 0
+                foreach ($v in @(& $order $k)) { $b = $k.GetValue($v); if ($b -isnot [byte[]]) { continue }
+                    $p = try { & $pidlPath $b 0 } catch { '' }; if ($p) { [pscustomobject]@{ Kind = 'file'; Ext = $ek.PSChildName; Path = $p; Exe = ''; Rank = $rank } }; $rank++ } }
+            foreach ($kn in 'LastVisitedPidlMRU', 'LastVisitedPidlMRULegacy') {
+                $k = Get-Item -LiteralPath "$cd\$kn" -ErrorAction SilentlyContinue; if (-not $k) { continue }; $rank = 0
+                foreach ($v in @(& $order $k)) { $b = $k.GetValue($v); if ($b -isnot [byte[]]) { continue }
+                    $s = [Text.Encoding]::Unicode.GetString($b); $z = $s.IndexOf([char]0); if ($z -lt 1) { continue }
+                    $p = try { & $pidlPath $b (($z + 1) * 2) } catch { '' }
+                    [pscustomobject]@{ Kind = 'program'; Ext = ''; Path = $p; Exe = $s.Substring(0, $z); Rank = $rank }; $rank++ } }
+        }
+        $files = @($entries | Where-Object Kind -eq 'file' | Sort-Object { $_.Ext -eq '*' }, Rank); $progs = @($entries | Where-Object Kind -eq 'program')
+        $done = @{}
+        foreach ($e in $files) {
+            if ($done[$e.Path]) { continue }; $done[$e.Path] = 1
+            $isFile = $e.Path -match '^[A-Za-z]:\\'
+            $gone = $isFile -and -not (Test-Path -LiteralPath $e.Path)
+            $state = if ($gone) { ' - the file is GONE now' } elseif ($isFile) { ' - still there' } else { '' }
+            $recent = if ($e.Rank -eq 0) { ' (the last file chosen for this type)' } else { '' }
+            $leaf = Split-Path $e.Path -Leaf
+            $hit = Get-ToolLevel $leaf; $ch = Find-Hits $leaf $Script:Clients
+            if ($ch.Count) { & $add 'FLAGGED' 'File dialogs' ('"{0}" was chosen in an Open / Save window{1} - matches cheat client ''{2}''{3}.' -f $e.Path, $recent, ($ch -join ', '), $state); continue }
+            if ($hit) { & $add $hit[0] 'File dialogs' ('"{0}" was chosen in an Open / Save window{1} - matches ''{2}''{3}.' -f $e.Path, $recent, $hit[1], $state); continue }
+            if ($e.Path -match '(?i)\.dll$') {
+                & $add $(if ($gone) { 'FLAGGED' } else { 'WARNING' }) 'File dialogs' ('A DLL was chosen in an Open window{0}: "{1}"{2}. DLL injectors ask for the DLL to inject this way - ask what it was for.' -f $recent, $e.Path, $state)
+            } elseif ($e.Path -match '(?i)\.jar$' -and $gone -and $e.Path -match '(?i)\\(downloads|desktop|temp|appdata)\\') {
+                & $add 'WARNING' 'File dialogs' ('A jar was chosen in an Open window{0} and is GONE now: "{1}". Java injectors / launchers ask for the cheat jar this way.' -f $recent, $e.Path)
+            }
+        }
+        foreach ($e in $progs) {
+            $where = if ($e.Path) { " in folder `"$($e.Path)`"" } else { '' }
+            $hit = Get-ToolLevel $e.Exe
+            if ($hit) { & $add $hit[0] 'File dialogs' ('{0} showed an Open / Save window{1} (matches ''{2}'').' -f $e.Exe, $where, $hit[1]); continue }
+            if ($e.Exe -match '(?i)^javaw?\.exe$') { & $add 'WARNING' 'File dialogs' ('A Java program ({0}) showed an Open / Save window{1}. Minecraft and the launchers do not - Java injectors with a "choose jar / dll" window do. Ask what it was.' -f $e.Exe, $where) }
+            elseif ($e.Path -match '(?i)\\(versions|mods|\.lunarclient|\.minecraft)(\\|$)' -and $e.Exe -notmatch '(?i)^(explorer|notepad|code|notepad\+\+|7zfm|winrar|lunar client|minecraft|prismlauncher|modrinth app|curseforge|feather|badlion client|chrome|msedge|firefox|brave|opera|discord)\.exe$') {
+                & $add 'WARNING' 'File dialogs' ('{0} opened a file dialog in the Minecraft folder "{1}" - what did it load or save there?' -f $e.Exe, $e.Path)
+            }
+        }
+        $jars = @($files | Where-Object { $_.Path -match '(?i)\.jar$' } | ForEach-Object Path | Select-Object -Unique)
+        & $add 'INFO' 'File dialogs' ('Read {0} files chosen in Open / Save windows and {1} programs that showed one: {2}{3}' -f $files.Count, $progs.Count, (($progs | ForEach-Object Exe | Select-Object -Unique) -join ', '), $(if ($jars.Count) { '. Jars chosen: ' + (($jars | Select-Object -First 8) -join '; ') } else { '' }))
     }
 
     # ---- 18. event logs switched off or made tiny (so they overwrite themselves within minutes)
