@@ -1160,6 +1160,7 @@ function Test-Injection {
     $out = New-Object System.Collections.Generic.List[object]
     $add = { param($level, $area, $text) $out.Add([pscustomobject]@{ Level = $level; Area = $area; Text = $text }) }
     $try = { param($area, [scriptblock]$sb) try { & $sb } catch { & $add 'INFO' $area ('Could not check: ' + $_.Exception.Message) } }
+    $now = Get-Date; $fmt = 'yyyy-MM-dd HH:mm'
     $argLevel = { param([string]$a) if ($a -match '(?i)weave') { 'WARNING' } elseif ($a -match $Script:SafeAgentRx -and $a -notmatch '(?i)\\(temp|downloads|desktop)\\') { 'INFO' } else { 'FLAGGED' } }
 
     # ---- 1. Java options in Windows variables: added to EVERY Java program, including Minecraft
@@ -1335,6 +1336,88 @@ function Test-Injection {
             }
         }
         & $add 'INFO' 'Hosts file' ("Checked the hosts file ({0} entries, last changed {1})." -f $n, (Get-Item -LiteralPath $hf).LastWriteTime.ToString('yyyy-MM-dd HH:mm'))
+    }
+
+    # ---- Java programs: every Java program writes %TEMP%\hsperfdata_<user>\<pid> with its main class, class path and start
+    #      options. A separate Java injector / loader shows up here (also one that crashed or was killed), and so does an attach.
+    & $try 'Java programs' {
+        $mcRx = '(?i)net\.minecraft|minecraft|lunar|genesis|ichor|fabricmc|knot|quilt|launchwrapper|cpw\.mods|neoforge|badlion|feather|labymod|prismlauncher|multimc|modrinth|curseforge|tlauncher|optifine'
+        $okRx = '(?i)gradle|jetbrains|intellij|kotlin|maven|eclipse|netbeans|jshell|sun\.tools|languageserver|vscode|redhat|sonarlint|jenkins|paper|spigot|bungeecord|velocity|server\.jar'
+        $redact = { param([string]$s) ($s -replace '(?i)(--(accessToken|uuid|xuid|clientId|session|username|userProperties)\s+)\S+', '$1***') }
+        $lat = [Text.Encoding]::GetEncoding(28591)
+        $n = 0
+        $perfDirs = @(Get-ChildItem -LiteralPath $env:TEMP -Directory -Filter 'hsperfdata_*' -Force -ErrorAction SilentlyContinue) + @(Get-ChildItem -LiteralPath "$env:SystemRoot\Temp" -Directory -Filter 'hsperfdata_*' -Force -ErrorAction SilentlyContinue)
+        foreach ($pd in $perfDirs) {
+            foreach ($f in @(Get-ChildItem -LiteralPath $pd.FullName -File -Force -ErrorAction SilentlyContinue)) {
+                $text = try { $fs = New-Object IO.FileStream($f.FullName, 'Open', 'Read', 'ReadWrite, Delete'); $buf = New-Object byte[] ([Math]::Min($fs.Length, 1MB)); [void]$fs.Read($buf, 0, $buf.Length); $fs.Close(); $lat.GetString($buf) } catch { '' }
+                if (-not $text) { continue }
+                $get = { param($k) [regex]::Match($text, [regex]::Escape($k) + '\x00+([^\x00]*)').Groups[1].Value }
+                $cmd = & $get 'sun.rt.javaCommand'; $vm = & $get 'java.rt.vmArgs'; $cp = & $get 'java.property.java.class.path'
+                $n++
+                $procId = 0; [void][int]::TryParse($f.Name, [ref]$procId)
+                $alive = $procId -and (Get-Process -Id $procId -ErrorAction SilentlyContinue)
+                $state = if ($alive) { "is running now (PID $procId)" } else { 'ran and did not close normally (killed / crashed / still locked), trace from ' + $f.LastWriteTime.ToString($fmt) }
+                $main = (& $redact $cmd); if ($main.Length -gt 160) { $main = $main.Substring(0, 160) + ' …' }
+                $isMc = ($cmd + ' ' + $cp) -match $mcRx
+                $agent = [regex]::Match($vm, '(?i)-javaagent\S*|-agentpath\S*|-agentlib:\S*|-Xbootclasspath\S*')
+                if ($agent.Success -and -not ($agent.Value -match $Script:SafeAgentRx)) { & $add 'FLAGGED' 'Java programs' ('Java program {0} was started with {1}: {2}' -f $state, $agent.Value, $main) }
+                if ($isMc) { continue }   # the game itself: its arguments hold the account name, so no name matching there
+                $hit = Get-ToolLevel ($cmd + ' ' + $cp)
+                $clientHit = Find-Hits ($cmd + ' ' + $cp) $Script:Clients
+                if ($clientHit.Count -or $hit) {
+                    & $add 'FLAGGED' 'Java programs' ('Java program {0}: {1} (class path {2}) - matches ''{3}''.' -f $state, $main, $cp, $(if ($clientHit.Count) { $clientHit -join ', ' } else { $hit[1] }))
+                } elseif (($cmd + ' ' + $cp) -notmatch $okRx) {
+                    $lvl = if ($alive -or $f.LastWriteTime -gt $now.AddDays(-3)) { 'WARNING' } else { 'INFO' }
+                    & $add $lvl 'Java programs' ('A Java program that is not Minecraft {0}: {1} (class path {2}). Injectors and cheat loaders are often a separate Java program - ask what it is.' -f $state, $main, $cp)
+                }
+            }
+        }
+        # ".attach_pid<pid>": created when a program attaches to a running Java process (runtime agent injection)
+        $att = @(foreach ($d in @($env:TEMP, "$env:SystemRoot\Temp", "$env:APPDATA\.minecraft") + @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.lunarclient\profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)) {
+            Get-ChildItem -LiteralPath $d -Force -File -Filter '.attach_pid*' -ErrorAction SilentlyContinue })
+        foreach ($a in $att) { & $add $(if ($a.LastWriteTime -gt $now.AddDays(-1)) { 'FLAGGED' } else { 'WARNING' }) 'Java programs' ('{0} (created {1}): a program attached to Java process {2} at runtime - this is how agents are injected into a running game.' -f $a.FullName, $a.CreationTime.ToString($fmt), ($a.Name -replace '\D', '')) }
+        & $add 'INFO' 'Java programs' ('Read {0} Java program trace(s), {1} attach file(s).' -f $n, $att.Count)
+    }
+
+    # ---- Kernel drivers: kernel cheats and injectors load a (vulnerable) driver; Windows logs every new driver / service (System 7045)
+    & $try 'Drivers' {
+        $bad = [ordered]@{
+            'iqvw64e' = @('FLAGGED', 'Intel network driver abused by kdmapper to load unsigned cheat drivers'); 'dbk64' = @('FLAGGED', 'Cheat Engine kernel driver'); 'dbk32' = @('FLAGGED', 'Cheat Engine kernel driver')
+            'capcom' = @('FLAGGED', 'Capcom driver abused to run code in the kernel'); 'blackbone' = @('FLAGGED', 'BlackBone memory / injection driver'); 'kdmapper' = @('FLAGGED', 'driver mapper')
+            'gdrv' = @('WARNING', 'Gigabyte driver often abused by driver mappers'); 'rtcore64' = @('WARNING', 'MSI Afterburner driver, also abused to read / write kernel memory')
+            'kprocesshacker' = @('WARNING', 'Process Hacker driver (can read / write any process)'); 'mhyprot2' = @('WARNING', 'Genshin anti-cheat driver, abused to kill / read processes'); 'mhyprot3' = @('WARNING', 'Genshin anti-cheat driver, abused to kill / read processes')
+            'physmem' = @('WARNING', 'raw physical memory driver'); 'winio64' = @('WARNING', 'raw memory / port driver'); 'echo_driver' = @('WARNING', 'driver abused to read / write process memory'); 'asrdrv10' = @('WARNING', 'ASRock driver abused by mappers')
+        }
+        $okPath = '(?i)^"?(\\\?\?\\)?(\\SystemRoot\\|%SystemRoot%|system32\\|[A-Z]:\\Windows\\|[A-Z]:\\Program Files)'
+        $userPath = '(?i)\\(Users\\[^\\]+\\(Downloads|Desktop|Documents|AppData)|Temp|ProgramData\\[^\\]+\\Temp)\\'
+        $seen = @{}; $n = 0
+        $judge = { param([string]$name, [string]$path, [bool]$kernel, [string]$src)
+            if (-not $path) { return }
+            $file = ([string]($path -replace '^"([^"]+)".*$', '$1' -replace '\s+-.*$', '' -replace '^.*[\\/]', '' -replace '\.[^.]*$', '')).ToLowerInvariant()
+            $key = "$name|$path"; if ($seen.ContainsKey($key)) { return }; $seen[$key] = 1
+            $real = $path -replace '^\\\?\?\\', '' -replace '^\\SystemRoot', $env:SystemRoot -replace '^%SystemRoot%', $env:SystemRoot -replace '^"([^"]+)".*$', '$1'
+            if ($real -match '^system32\\') { $real = Join-Path $env:SystemRoot $real }
+            $gone = $false; if ($real -match '^[A-Za-z]:\\[^<>|"*?]*$') { try { $gone = -not (Test-Path -LiteralPath $real -ErrorAction Stop) } catch { } }
+            $b = $bad.Keys | Where-Object { $file -eq $_ -or $name.ToLowerInvariant() -eq $_ } | Select-Object -First 1
+            if ($b) { & $add $bad[$b][0] 'Drivers' ('{0}: {1} ({2}) - {3}{4}.' -f $src, $name, $path, $bad[$b][1], $(if ($gone) { '; the driver file is GONE now' } else { '' })); return }
+            $hit = Get-ToolLevel "$name $file"
+            if ($hit) { & $add $hit[0] 'Drivers' ('{0}: {1} ({2}) matches ''{3}''.' -f $src, $name, $path, $hit[1]); return }
+            if ($kernel -and $path -notmatch $okPath) {
+                $lvl = if ($path -match $userPath -or $gone) { 'FLAGGED' } else { 'WARNING' }
+                & $add $lvl 'Drivers' ('{0}: kernel driver {1} from an unusual place: {2}{3}. Cheat / injector drivers are loaded from a user folder and deleted again.' -f $src, $name, $path, $(if ($gone) { ' - file is GONE now' } else { '' }))
+            } elseif (-not $kernel -and $path -match $userPath) {
+                & $add 'WARNING' 'Drivers' ('{0}: service {1} runs a program from a user folder: {2}' -f $src, $name, $path)
+            } }
+        foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7045; StartTime = $now.AddDays(-30) } -ErrorAction SilentlyContinue)) {
+            $d = @{}; foreach ($x in ([xml]$e.ToXml()).Event.EventData.Data) { $d[$x.Name] = $x.'#text' }
+            $n++
+            & $judge ([string]$d.ServiceName) ([string]$d.ImagePath) ([string]$d.ServiceType -match '(?i)kernel|file system') ('Installed ' + $e.TimeCreated.ToString($fmt))
+        }
+        foreach ($drv in @(Get-CimInstance Win32_SystemDriver -ErrorAction SilentlyContinue)) {
+            $n++
+            & $judge ([string]$drv.Name) ([string]$drv.PathName) $true $(if ($drv.State -eq 'Running') { 'Loaded now' } else { 'Registered driver' })
+        }
+        & $add 'INFO' 'Drivers' "Checked $n driver / service entries (loaded drivers and installs of the last 30 days)."
     }
 
     # ---- Mods loaded from a hidden folder: Lunar writes the folder it loads mods from into its launcher log at every start
@@ -2458,6 +2541,39 @@ function Test-Bypass {
             else { & $add 'INFO' 'USB drives' ($txt + '.') }
         }
         if (-not $usb.Count) { & $add 'INFO' 'USB drives' ('No USB drive was connected in the last 14 days ({0} disk events checked).' -f $ev.Count) }
+    }
+
+    # ---- 22. Windows recording switched off by setting: instead of deleting traces, a bypass stops Windows from writing them
+    & $try 'Tracking settings' {
+        $adv = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced'
+        $pol = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+        $polM = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer'
+        $ac = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\AppCompat'
+        $rules = @(
+            @($adv, 'Start_TrackProgs', 0, 'FLAGGED', '"Track program launches" is OFF: Windows no longer records which programs were started (UserAssist).'),
+            @($adv, 'Start_TrackDocs', 0, 'WARNING', '"Show recently opened items" is OFF: recent files and jump lists are not recorded.'),
+            @($pol, 'NoRecentDocsHistory', 1, 'FLAGGED', 'Policy "Do not keep history of recently opened documents" is ON.'),
+            @($pol, 'ClearRecentDocsOnExit', 1, 'FLAGGED', 'Policy "Clear history of recently opened documents on exit" is ON.'),
+            @($pol, 'NoInstrumentation', 1, 'FLAGGED', 'Policy "Turn off user tracking" is ON: UserAssist / program history stops.'),
+            @($polM, 'NoRecentDocsHistory', 1, 'FLAGGED', 'Machine policy "Do not keep history of recently opened documents" is ON.'),
+            @($polM, 'ClearRecentDocsOnExit', 1, 'FLAGGED', 'Machine policy "Clear history of recently opened documents on exit" is ON.'),
+            @($ac, 'DisablePCA', 1, 'FLAGGED', 'Policy "Turn off Program Compatibility Assistant" is ON: the PCA launch list and PCA traces stop.'),
+            @($ac, 'DisableEngine', 1, 'WARNING', 'Policy "Turn off Application Compatibility Engine" is ON: Shimcache stops getting new programs.'),
+            @($ac, 'AITEnable', 0, 'WARNING', 'Policy "Turn off Application Telemetry" is ON: Amcache stops getting new programs.')
+        )
+        $n = 0
+        foreach ($r in $rules) {
+            $v = (Get-ItemProperty -LiteralPath $r[0] -Name $r[1] -ErrorAction SilentlyContinue).($r[1])
+            if ($null -ne $v -and [int]$v -eq $r[2]) { $n++; & $add $r[3] 'Tracking settings' ('{0} ({1}\{2} = {3}) Bypass guides switch this off so the screenshare finds nothing.' -f $r[4], ($r[0] -replace '^HK(CU|LM):', 'HK$1'), $r[1], $v) }
+        }
+        # PowerShell told not to keep a command history (or to delete it) in a profile script
+        foreach ($p in @("$([Environment]::GetFolderPath('MyDocuments'))\WindowsPowerShell", "$([Environment]::GetFolderPath('MyDocuments'))\PowerShell", "$env:SystemRoot\System32\WindowsPowerShell\v1.0")) {
+            foreach ($pf in @(Get-ChildItem -LiteralPath $p -File -Filter '*profile.ps1' -ErrorAction SilentlyContinue)) {
+                $t = try { [IO.File]::ReadAllText($pf.FullName) } catch { '' }
+                if ($t -match '(?i)HistorySaveStyle\s+SaveNothing|(Remove-Item|del|rm)\b[^\r\n]*HistorySavePath|Clear-History|ConsoleHost_history') { $n++; & $add 'WARNING' 'Tracking settings' ('PowerShell profile {0} (changed {1}) stops / deletes the PowerShell command history.' -f $pf.FullName, $pf.LastWriteTime.ToString($fmt)) }
+            }
+        }
+        if (-not $n) { & $add 'INFO' 'Tracking settings' 'Program / file history recording is switched on (no bypass settings found).' }
     }
 
     if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Bypass' 'No signs that traces were switched off, cleared or hidden.' }
