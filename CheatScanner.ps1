@@ -113,6 +113,24 @@ $Script:Tools = [ordered]@{
                   'fileshredder', 'file shredder', 'lastactivityview', 'executedprogramslist', 'sandboxie', 'usncleaner', 'eventlogcleaner')
 }
 
+# Web sites of cheat clients (FLAGGED) and of cheat forums / alt shops (WARNING); also "<client>client.*" for every known client
+$Script:CheatDomains = [ordered]@{ 'vape.gg' = 'Vape'; 'manthe.industries' = 'Vape'; 'intent.store' = 'Intent (Novoline / Rise loader)'; 'riseclient.com' = 'Rise'; 'meteorclient.com' = 'Meteor'
+    'liquidbounce.net' = 'LiquidBounce'; 'ccbluex.net' = 'LiquidBounce'; 'wurstclient.net' = 'Wurst'; 'aristois.net' = 'Aristois'; 'impactclient.net' = 'Impact'; 'futureclient.net' = 'Future'
+    'sigmaclient.info' = 'Sigma'; 'novoline.wtf' = 'Novoline'; 'slinky.gg' = 'Slinky'; 'entropy.club' = 'Entropy'; 'doomsdayclient.com' = 'Doomsday'; 'prestigeclient.vip' = 'Prestige'; 'cyemer.github.io' = 'Cyemer' }
+$Script:ToolDomains = [ordered]@{ 'cheatengine.org' = 'Cheat Engine'; 'unknowncheats.me' = 'cheat forum'; 'mpgh.net' = 'cheat forum'; 'elitepvpers.com' = 'cheat forum'; 'thealtening.com' = 'alt accounts (ban evasion)'; 'easymc.io' = 'alt accounts (ban evasion)' }
+function Get-DomainLevel([string]$HostName) {
+    $d = $HostName.ToLowerInvariant().TrimEnd('.'); if (-not $d) { return $null }
+    $lab = $d -split '\.'
+    foreach ($n in 2, 3) { if ($lab.Count -ge $n) { $base = $lab[(-$n)..-1] -join '.'
+        if ($Script:CheatDomains.Contains($base)) { return @('FLAGGED', "cheat client site ($($Script:CheatDomains[$base]))") }
+        if ($Script:ToolDomains.Contains($base)) { return @('WARNING', $Script:ToolDomains[$base]) } } }
+    if (-not $Script:ClientSiteRx) { $Script:ClientSiteRx = New-Object regex ('^(' + ((@($Script:Clients) | Where-Object { $_ -match '^[a-z0-9]{4,}$' } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')(client)?$'), 'IgnoreCase' }
+    # "<client>client.tld", and "<client>.github.io" pages
+    if ($lab.Count -ge 2 -and $lab[-2] -match '^[a-z0-9]+client$' -and $Script:ClientSiteRx.IsMatch($lab[-2])) { return @('FLAGGED', 'cheat client site') }
+    if ($d -match '\.github\.io$' -and $lab.Count -ge 3 -and $Script:ClientSiteRx.IsMatch($lab[-3])) { return @('FLAGGED', 'cheat client page') }
+    return $null
+}
+
 # =====================================================================
 #  Mod analysis
 # =====================================================================
@@ -1197,18 +1215,10 @@ function Test-System {
     # ---- DNS cache: web sites looked up in the last hours (cheat shops / client sites), also after the browser history was wiped
     try {
         $dns = if ($Script:DnsNames) { $Script:DnsNames } else { @(Get-DnsClientCache -ErrorAction Stop | ForEach-Object { [string]$_.Entry } | Select-Object -Unique) }
-        $cheatDom = [ordered]@{ 'vape.gg' = 'Vape'; 'manthe.industries' = 'Vape'; 'intent.store' = 'Intent (Novoline / Rise loader)'; 'riseclient.com' = 'Rise'; 'meteorclient.com' = 'Meteor'
-            'liquidbounce.net' = 'LiquidBounce'; 'ccbluex.net' = 'LiquidBounce'; 'wurstclient.net' = 'Wurst'; 'aristois.net' = 'Aristois'; 'impactclient.net' = 'Impact'; 'futureclient.net' = 'Future'
-            'sigmaclient.info' = 'Sigma'; 'novoline.wtf' = 'Novoline'; 'slinky.gg' = 'Slinky'; 'entropy.club' = 'Entropy'; 'doomsdayclient.com' = 'Doomsday'; 'prestigeclient.vip' = 'Prestige' }
-        $toolDom = [ordered]@{ 'cheatengine.org' = 'Cheat Engine'; 'unknowncheats.me' = 'cheat forum'; 'mpgh.net' = 'cheat forum'; 'elitepvpers.com' = 'cheat forum'; 'thealtening.com' = 'alt accounts (ban evasion)'; 'easymc.io' = 'alt accounts (ban evasion)' }
-        $clientRx = '^(' + ((@($Script:Clients) | Where-Object { $_ -match '^[a-z0-9]{4,}$' } | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')client$'
         $hits = @{}
         foreach ($d in $dns) {
-            $d = $d.ToLowerInvariant().TrimEnd('.')
-            $base = ($d -split '\.')[-2..-1] -join '.'
-            if ($cheatDom.Contains($base)) { $hits[$base] = @('FLAGGED', "cheat client site ($($cheatDom[$base]))", $d) }
-            elseif ($toolDom.Contains($base)) { $hits[$base] = @('WARNING', $toolDom[$base], $d) }
-            elseif ($clientRx -ne '^()client$' -and ($d -split '\.')[-2] -match $clientRx) { $hits[$base] = @('FLAGGED', 'cheat client site', $d) }
+            $lv = Get-DomainLevel $d
+            if ($lv) { $hits[($d.ToLowerInvariant().TrimEnd('.') -replace '^www\.', '')] = @($lv[0], $lv[1], $d) }
         }
         foreach ($h in $hits.Values) { & $add $h[0] 'Web sites' ('{0} was opened recently - {1}. (Windows DNS cache: kept for minutes to hours, also after the browser history was cleared.)' -f $h[2], $h[1]) }
         & $add 'INFO' 'Web sites' $(if ($dns.Count) { "Checked $($dns.Count) recently opened web addresses (DNS cache)." } else { 'DNS cache is empty: it was flushed (ipconfig /flushdns) or could not be read.' })
@@ -1686,7 +1696,7 @@ function Find-BypassCommands([string[]]$Lines, [string]$Source) {
         @('FLAGGED', '\bwevtutil(\.exe)?\s+(cl|clear-log|sl|set-log)\b|\b(clear|remove|limit)-eventlog\b', 'clears or changes an event log'),
         @('FLAGGED', '\bfsutil(\.exe)?\s+usn\s+deletejournal\b', 'deletes the NTFS file journal (list of changed / deleted files)'),
         @('FLAGGED', '\b(del|erase|rd|rmdir|remove-item|ri|rm)\b.*\\prefetch\b', 'deletes Prefetch files (list of started programs)'),
-        @('WARNING', '\bipconfig(\.exe)?\s+[/-]flushdns\b|\bclear-dnsclientcache\b', 'clears the DNS cache (list of recently opened web sites)'),
+        @('WARNING', '\bipconfig(\.exe)?\s+[/-]flushdns\b|(^|[;|&{(]\s*)clear-dnsclientcache\b', 'clears the DNS cache (list of recently opened web sites)'),
         @('FLAGGED', '\b(reg(\.exe)?\s+delete|remove-item(property)?|clear-item(property)?|rp)\b.*(\\bam\b|userassist|muicache|recentdocs|bagmru|shellbags|appcompatcache|compatibility assistant|\\recent\b)', 'deletes program-run traces'),
         @('FLAGGED', '\b(reg(\.exe)?\s+add|set-itemproperty|new-itemproperty|sp)\b.*(start_trackprogs|start_trackdocs|enableprefetcher|enablesuperfetch)', 'switches off Windows activity tracking'),
         @('FLAGGED', '\bclear-history\b|historysavestyle\s+savenothing|\b(remove-item|del|erase|clear-content|set-content|ri|rm)\b.*consolehost_history', 'clears the PowerShell command history'),
@@ -2093,6 +2103,7 @@ function Test-Bypass {
             if (-not $t) { continue }
             $n++
             $hit = Get-ToolLevel ([IO.Path]::GetFileName($t))
+            $ch = Find-Hits ([IO.Path]::GetFileName($t)) $Script:Clients; if ($ch.Count) { $hit = @('FLAGGED', ('cheat client ' + ($ch -join ', '))) }
             if ($hit) { $shown[[IO.Path]::GetFileName($t).ToLowerInvariant()] = 1; & $add $hit[0] 'Recent files' ("Opened {0} on {1} (matches '{2}')" -f $t, $l.LastWriteTime.ToString($fmt), $hit[1]); continue }
             if ($t -match '(?i)\.(jar|exe|dll|ahk|bat)$' -and $l.LastWriteTime -gt $now.AddDays(-7) -and -not (Test-Path -LiteralPath $t)) {
                 & $add 'WARNING' 'Recent files' ('Opened {0} {1}, the file is GONE now.' -f $t, (& $ago $l.LastWriteTime))
@@ -2108,6 +2119,7 @@ function Test-Bypass {
                 if ($vn -eq 'MRUListEx' -or -not ($b -is [byte[]])) { continue }
                 $name = [Text.Encoding]::Unicode.GetString($b); $z = $name.IndexOf([char]0); if ($z -ge 0) { $name = $name.Substring(0, $z) }
                 $hit = Get-ToolLevel $name
+                $ch = Find-Hits $name $Script:Clients; if ($ch.Count) { $hit = @('FLAGGED', ('cheat client ' + ($ch -join ', '))) }
                 if ($hit) { if (-not $shown[$name.ToLowerInvariant()]) { & $add $hit[0] 'Recent files' ("Recently opened: {0} (matches '{1}')" -f $name, $hit[1]) } }
                 elseif ($ext -eq '.jar') { $jars.Add($name) }
             }
@@ -2703,6 +2715,111 @@ function Test-Bypass {
             }
         }
         if (-not $n) { & $add 'INFO' 'Tracking settings' 'Program / file history recording is switched on (no bypass settings found).' }
+    }
+
+    # local file paths inside binary data (browser databases, jump lists); stops where the next path starts
+    $pathRx = New-Object regex '[A-Z]:\\(?:(?![A-Z]:\\)[^\x00-\x1f"<>|*?�]){1,240}?\.(jar|exe|dll|ahk|zip|rar|7z|bat)(?=$|[^A-Za-z0-9]|[A-Z]:\\)', 'IgnoreCase'
+    $okHost = '(?i)(^|\.)(modrinth\.com|curseforge\.com|forgecdn\.net|github\.com|githubusercontent\.com|optifine\.net|fabricmc\.net|minecraft\.net|mojang\.com|lunarclientcdn\.com|lunarclient\.com|feathermc\.com|labymod\.net|quiltmc\.org|neoforged\.net|minecraftforge\.net|planetminecraft\.com)$'
+    $judgeFile = { param([string]$area, [string]$path, [string]$what, [string]$hostName, [datetime]$when)
+        $leaf = Split-Path $path -Leaf
+        $gone = -not (Test-Path -LiteralPath $path)
+        $state = if ($gone) { 'the file is GONE now' } else { 'still there' }
+        $from = if ($hostName) { " from $hostName" } else { '' }
+        $ch = Find-Hits $leaf $Script:Clients; $th = Get-ToolLevel $leaf; $dl = if ($hostName) { Get-DomainLevel $hostName } else { $null }
+        if ($ch.Count -or ($dl -and $dl[0] -eq 'FLAGGED')) {
+            & $add 'FLAGGED' $area ('{0} {1}{2} - {3}; {4}: {5}' -f $what, $leaf, $from, $(if ($ch.Count) { "matches cheat client '" + ($ch -join ', ') + "'" } else { $dl[1] }), $state, $path); return $true }
+        if ($th) { & $add $th[0] $area ('{0} {1}{2} - matches ''{3}''; {4}: {5}' -f $what, $leaf, $from, $th[1], $state, $path); return $true }
+        if ($dl) { & $add $dl[0] $area ('{0} {1}{2} - {3}; {4}: {5}' -f $what, $leaf, $from, $dl[1], $state, $path); return $true }
+        return $false }
+
+    # ---- 23. Browser download history: every download with its folder and the page it came from - also deleted files and
+    #          downloads from cheat sites. Only cheat / tool / jar downloads are shown, nothing else from the history.
+    & $try 'Browser downloads' {
+        $dbs = if ($Script:BrowserDbs) { $Script:BrowserDbs } else {
+            $cr = @("$env:LOCALAPPDATA\Google\Chrome\User Data", "$env:LOCALAPPDATA\Microsoft\Edge\User Data", "$env:LOCALAPPDATA\BraveSoftware\Brave-Browser\User Data", "$env:LOCALAPPDATA\Vivaldi\User Data",
+                    "$env:LOCALAPPDATA\Chromium\User Data", "$env:LOCALAPPDATA\Yandex\YandexBrowser\User Data", "$env:APPDATA\Opera Software\Opera Stable", "$env:APPDATA\Opera Software\Opera GX Stable")
+            @(foreach ($r in $cr) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 1 -File -Filter 'History' -Force -ErrorAction SilentlyContinue | ForEach-Object FullName } }) +
+            @(Get-ChildItem -LiteralPath "$env:APPDATA\Mozilla\Firefox\Profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object { Join-Path $_.FullName 'places.sqlite' } | Where-Object { Test-Path -LiteralPath $_ })
+        }
+        $utf = [Text.Encoding]::UTF8
+        $readAll = { param([string]$p) if (-not (Test-Path -LiteralPath $p)) { return '' }; try { $fs = New-Object IO.FileStream($p, 'Open', 'Read', 'ReadWrite, Delete'); $buf = New-Object byte[] ([Math]::Min($fs.Length, 200MB)); [void]$fs.Read($buf, 0, $buf.Length); $fs.Close(); $utf.GetString($buf) } catch { '' } }
+        $found = [ordered]@{}; $read = 0
+        foreach ($db in $dbs) {
+            $t = (& $readAll $db) + "`n" + (& $readAll "$db-wal") + "`n" + (& $readAll "$db-journal"); if ($t.Length -lt 10) { continue }; $read++
+            if ($db -match '(?i)places\.sqlite$') {
+                foreach ($m in [regex]::Matches($t, '(?i)file:///([A-Z]:/[^\x00-\x20"�]{1,400}?\.(jar|exe|dll|ahk|zip|rar|7z))(?![A-Za-z0-9])')) {
+                    $p = [Uri]::UnescapeDataString($m.Groups[1].Value).Replace('/', '\'); if (-not $found.Contains($p.ToLowerInvariant())) { $found[$p.ToLowerInvariant()] = @($p, '') } }
+            } else {
+                foreach ($m in $pathRx.Matches($t)) {
+                    $k = $m.Value.ToLowerInvariant(); if ($found.Contains($k) -and $found[$k][1]) { continue }
+                    $w = $t.Substring($m.Index + $m.Length, [Math]::Min(700, $t.Length - $m.Index - $m.Length))
+                    $w = [regex]::Replace($w, '^(?:[A-Z]:\\[^\x00-\x1f]*?\.\w{2,4})+', '', 'IgnoreCase')   # current_path + target_path
+                    $u = [regex]::Match($w, '^[\s\S]{0,400}?https?://([^/\x00-\x20":?#]+)')
+                    $found[$k] = @($m.Value, $(if ($u.Success) { $u.Groups[1].Value } else { '' }))
+                }
+            }
+        }
+        $jars = New-Object System.Collections.Generic.List[string]
+        foreach ($v in $found.Values) {
+            $p = $v[0]; $h = $v[1]
+            if (& $judgeFile 'Browser downloads' $p 'Downloaded' $h $now) { continue }
+            if ($p -match '(?i)\.jar$') {
+                $jars.Add((Split-Path $p -Leaf) + $(if ($h) { " ($h)" } else { '' }))
+                if ($h -and $h -notmatch $okHost) {
+                    $why = if ($h -match '(?i)discord') { 'sent over Discord - private cheats are often shared this way' } else { 'not a mod site' }
+                    & $add 'WARNING' 'Browser downloads' ('Downloaded the jar {0} from {1} ({2}); {3}: {4}' -f (Split-Path $p -Leaf), $h, $why, $(if (Test-Path -LiteralPath $p) { 'still there' } else { 'the file is GONE now' }), $p)
+                }
+            }
+        }
+        & $add 'INFO' 'Browser downloads' ('Read the download history of {0} browser profile(s): {1} program / archive / jar download(s){2}' -f $read, $found.Count, $(if ($jars.Count) { '. Jars: ' + (($jars | Select-Object -First 10) -join '; ') } else { '' }))
+    }
+
+    # ---- 24. Jump lists: the files every program opened lately (right-click on a taskbar icon), kept after the file is deleted
+    & $try 'Jump lists' {
+        $dirs = if ($Script:JumpListDirs) { $Script:JumpListDirs } else { @("$env:APPDATA\Microsoft\Windows\Recent\AutomaticDestinations", "$env:APPDATA\Microsoft\Windows\Recent\CustomDestinations") }
+        $u16 = [Text.Encoding]::Unicode
+        $files = @(foreach ($d in $dirs) { Get-ChildItem -LiteralPath $d -File -Force -ErrorAction SilentlyContinue })
+        $seen = @{}
+        foreach ($f in $files) {
+            $b = try { [IO.File]::ReadAllBytes($f.FullName) } catch { continue }
+            foreach ($sh in 0, 1) {
+                if ($b.Length -le $sh) { continue }
+                foreach ($m in $pathRx.Matches($u16.GetString($b, $sh, $b.Length - $sh))) { $k = $m.Value.ToLowerInvariant(); if (-not $seen[$k] -or $seen[$k][1] -lt $f.LastWriteTime) { $seen[$k] = @($m.Value, $f.LastWriteTime) } }
+            }
+        }
+        foreach ($v in $seen.Values) {
+            $p = $v[0]
+            if ($p -match '(?i)\\(Program Files|Windows|WindowsApps)\\') { continue }
+            if (& $judgeFile 'Jump lists' $p 'Opened' '' $v[1]) { continue }
+            if ($p -match '(?i)\.(jar|dll|ahk)$' -and $p -match '(?i)\\(downloads|desktop|temp|appdata)\\' -and $v[1] -gt $now.AddDays(-7) -and -not (Test-Path -LiteralPath $p)) {
+                & $add 'WARNING' 'Jump lists' ('{0} was opened (jump list changed {1}) and is GONE now.' -f $p, $v[1].ToString($fmt))
+            }
+        }
+        & $add 'INFO' 'Jump lists' ('Read {0} jump list(s): {1} program / jar / archive path(s).' -f $files.Count, $seen.Count)
+    }
+
+    # ---- 25. Hidden data streams: NTFS can hide a whole second file "behind" a normal one (notes.txt:cheat.jar);
+    #          Explorer shows only notes.txt, but Java and injectors can load the hidden part directly
+    & $try 'Hidden streams' {
+        $roots = if ($Script:StreamRoots) { $Script:StreamRoots } else {
+            @(@{ P = (Join-Path $env:USERPROFILE 'Downloads'); D = 2 }, @{ P = [Environment]::GetFolderPath('Desktop'); D = 2 }, @{ P = [Environment]::GetFolderPath('MyDocuments'); D = 1 },
+              @{ P = $env:USERPROFILE; D = 0 }, @{ P = $env:APPDATA; D = 0 }, @{ P = $env:LOCALAPPDATA; D = 0 }, @{ P = $env:TEMP; D = 0 }, @{ P = (Join-Path $env:APPDATA '.minecraft'); D = 2 }) }
+        $ok = '^(:\$DATA|Zone\.Identifier|SmartScreen|ms-properties|com\.dropbox\..*|OECustomProperty|encryptable|AFP_AfpInfo|Afp_Resource|\{[0-9A-Fa-f-]{36}\}|Win32App_\d+|WofCompressedData|favicon|KAVICHS|Kaspersky.*)$'
+        $n = 0; $nf = 0
+        foreach ($r in $roots) {
+            if (-not $r.P -or -not (Test-Path -LiteralPath $r.P)) { continue }
+            foreach ($f in @(Get-ChildItem -LiteralPath $r.P -File -Recurse -Depth $r.D -Force -ErrorAction SilentlyContinue | Select-Object -First 3000)) {
+                $nf++
+                foreach ($st in @(Get-Item -LiteralPath $f.FullName -Stream * -ErrorAction SilentlyContinue)) {
+                    if ($st.Stream -match $ok) { continue }
+                    $head = try { [byte[]](Get-Content -LiteralPath $f.FullName -Stream $st.Stream -Encoding Byte -TotalCount 4 -ErrorAction Stop) } catch { $null }
+                    $kind = if ($head -and $head.Count -ge 2 -and $head[0] -eq 0x50 -and $head[1] -eq 0x4B) { 'a jar / zip' } elseif ($head -and $head.Count -ge 2 -and $head[0] -eq 0x4D -and $head[1] -eq 0x5A) { 'a program / DLL' } else { $null }
+                    if ($kind) { $n++; & $add 'FLAGGED' 'Hidden streams' ('{0} is hidden inside "{1}" as data stream "{2}" ({3} KB) - invisible in Explorer, a way to keep a cheat on the PC.' -f $kind, $f.FullName, $st.Stream, [int]($st.Length / 1KB)) }
+                    elseif ($st.Length -gt 64KB) { $n++; & $add 'WARNING' 'Hidden streams' ('"{0}" has a large hidden data stream "{1}" ({2} KB).' -f $f.FullName, $st.Stream, [int]($st.Length / 1KB)) }
+                }
+            }
+        }
+        & $add 'INFO' 'Hidden streams' ('Checked {0} files in the user folders for hidden data streams.' -f $nf)
     }
 
     if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Bypass' 'No signs that traces were switched off, cleared or hidden.' }
