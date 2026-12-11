@@ -1,21 +1,21 @@
 <#
-  Liquid SS Tool (Minecraft Cheat Scanner) - one-line start from GitHub.
+  Aeris SS Tool (Minecraft Cheat Scanner) - one-line start from GitHub.
 
     irm https://raw.githubusercontent.com/devin23r/liquid-ss-tool/main/run.ps1 | iex
 
-  Downloads CheatScanner.ps1 and CheatScanner.html into %TEMP%\LiquidSSTool
+  Downloads CheatScanner.ps1 and CheatScanner.html into %TEMP%\AerisSSTool
   and starts the scanner from there. Nothing is installed; the scanner only reads.
   Run it in PowerShell as administrator for full results.
 #>
 & {
     $ErrorActionPreference = 'Stop'
     $base = 'https://raw.githubusercontent.com/devin23r/liquid-ss-tool/main'
-    $dir = Join-Path $env:TEMP 'LiquidSSTool'
+    $dir = Join-Path $env:TEMP 'AerisSSTool'
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 
     Write-Host ''
-    Write-Host '  Liquid SS Tool' -ForegroundColor Cyan
+    Write-Host '  Aeris' -ForegroundColor Cyan
     Write-Host ('  Running as administrator: {0}' -f $(if ($admin) { 'yes' } else { 'no (start PowerShell as admin for full results)' })) -ForegroundColor $(if ($admin) { 'Green' } else { 'Yellow' })
     Write-Host '  Downloading the newest version ...'
     New-Item -ItemType Directory -Force -Path $dir | Out-Null

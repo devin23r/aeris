@@ -1,4 +1,4 @@
-# Liquid SS Tool
+# Aeris
 
 Minecraft cheat scanner for screenshare staff.
 
@@ -13,7 +13,7 @@ A flag is a hint for a human to review, not proof.
 irm https://raw.githubusercontent.com/devin23r/liquid-ss-tool/main/run.ps1 | iex
 ```
 
-It downloads the newest `CheatScanner.ps1` and `CheatScanner.html` into `%TEMP%\LiquidSSTool` and starts the scanner. Nothing is installed. Windows Defender sometimes blocks `irm … | iex` commands in general (it did the same with other screenshare tools); then download the two files from this repository and start them by hand.
+It downloads the newest `CheatScanner.ps1` and `CheatScanner.html` into `%TEMP%\AerisSSTool` and starts the scanner. Nothing is installed. Windows Defender sometimes blocks `irm … | iex` commands in general (it did the same with other screenshare tools); then download the two files from this repository and start them by hand.
 
 **By hand:** keep `CheatScanner.ps1` and `CheatScanner.html` in the same folder, then run:
 

@@ -1,5 +1,5 @@
 ﻿<#
-  Liquid SS Tool (Minecraft Cheat Scanner) - a screenshare review tool for Minecraft FFA / PvP staff.
+  Aeris SS Tool (Minecraft Cheat Scanner) - a screenshare review tool for Minecraft FFA / PvP staff.
 
   - Mod & version analyzer: every jar is searched for cheat clients, cheat modules,
     injection code (java agents, attach, Unsafe) and obfuscation.
@@ -532,7 +532,7 @@ function Get-ModrinthInfo([string[]]$Hashes) {
     $Hashes = @($Hashes | Where-Object { $_ } | Select-Object -Unique)
     if (-not $Hashes.Count) { return $out }
     try {
-        $ua = 'liquid-ss-tool/1.0'
+        $ua = 'aeris-ss-tool/1.0'
         $body = @{ hashes = $Hashes; algorithm = 'sha1' } | ConvertTo-Json -Compress
         $r = Invoke-RestMethod -Method Post -Uri 'https://api.modrinth.com/v2/version_files' -Body $body -ContentType 'application/json' -UserAgent $ua -TimeoutSec 20
         $ids = @($r.PSObject.Properties | ForEach-Object { $_.Value.project_id } | Select-Object -Unique)
@@ -789,12 +789,12 @@ function Get-MojangInfo([string]$JarPath) {
         $json = Join-Path (Split-Path $JarPath) "$id.json"
         if (Test-Path -LiteralPath $json) { $j = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json; if ($j.jar) { $id = $j.jar } elseif ($j.inheritsFrom) { $id = $j.inheritsFrom } elseif ($j.id) { $id = $j.id } }
         if ($null -eq $Script:MojangManifest) {
-            $Script:MojangManifest = try { Invoke-RestMethod 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json' -TimeoutSec 15 -UserAgent 'liquid-ss-tool/1.0' } catch { $false }
+            $Script:MojangManifest = try { Invoke-RestMethod 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json' -TimeoutSec 15 -UserAgent 'aeris-ss-tool/1.0' } catch { $false }
         }
         if (-not $Script:MojangManifest) { return @{ Id = $id; Offline = $true } }
         $v = $Script:MojangManifest.versions | Where-Object id -eq $id | Select-Object -First 1
         if (-not $v) { return @{ Id = $id; Unknown = $true } }   # not a Mojang version name (custom / renamed client)
-        if (-not $Script:MojangVersions.ContainsKey($id)) { $Script:MojangVersions[$id] = Invoke-RestMethod $v.url -TimeoutSec 15 -UserAgent 'liquid-ss-tool/1.0' }
+        if (-not $Script:MojangVersions.ContainsKey($id)) { $Script:MojangVersions[$id] = Invoke-RestMethod $v.url -TimeoutSec 15 -UserAgent 'aeris-ss-tool/1.0' }
         $official = [string]$Script:MojangVersions[$id].downloads.client.sha1
         $local = (Get-FileHash -LiteralPath $JarPath -Algorithm SHA1).Hash.ToLowerInvariant()
         return @{ Id = $id; Official = $official; Local = $local; Match = ($official -eq $local) }
@@ -1036,7 +1036,7 @@ function Search-ProcessMemory([int]$ProcId, [string[]]$Sigs) {
 function Get-ToolLevel([string]$Text) {
     $t = $Text.ToLowerInvariant() -replace '[\s_.-]', ''
     # anti-cheat software and this tool itself contain "cheat" too
-    if ($t -match 'anticheat|battleye|vanguard|vgtray|vgc|faceit|punkbuster|equ8|ricochet|cheatscanner|minecraftcheatscanner|cheatscan|liquidsstool') { return $null }
+    if ($t -match 'anticheat|battleye|vanguard|vgtray|vgc|faceit|punkbuster|equ8|ricochet|cheatscanner|minecraftcheatscanner|cheatscan|liquidsstool|aerissstool') { return $null }
     foreach ($lvl in $Script:Tools.Keys) {
         foreach ($w in $Script:Tools[$lvl]) {
             if ($t.Contains(($w -replace '[\s_.-]', ''))) { return @($lvl, $w) }
@@ -2050,7 +2050,7 @@ function Test-Bypass {
             $path = if ($m -match '(?m)^\s*Path:\s*(.+?)\s*$') { $Matches[1] -replace '^\w+:_', '' } else { '' }
             $path = ($path -split ';')[0].Trim()
             if ($seenD["$name|$path"]) { continue }; $seenD["$name|$path"] = 1
-            if ($path -match '(?i)sstool|ss-tool|modanalyzer|screenshare|clientsfucker|echo\.ac|paladin|avenge|redlotus|cheat-?scanner|liquid-?ss') {
+            if ($path -match '(?i)sstool|ss-tool|modanalyzer|screenshare|clientsfucker|echo\.ac|paladin|avenge|redlotus|cheat-?scanner|liquid-?ss|aeris-?ss') {
                 & $add 'INFO' 'Defender' ('Defender flagged a screenshare tool as {0} on {1} (common false alarm for these tools): {2}' -f $name, $e.TimeCreated.ToString($fmt), $path); continue
             }
             $l = if ($name -match '(?i)hacktool|cheat|gametrainer|injector|trainer' -or (Get-ToolLevel (($path -split '\s')[0] -split '[\\/]')[-1]) -or $path -match '(?i)\.jar|minecraft|lunar|javaw') { 'FLAGGED' } else { 'WARNING' }
@@ -2141,7 +2141,7 @@ function Test-Bypass {
         $own = @{}
         foreach ($e in $ev) {
             $sbText = [string]$e.Properties[2].Value; $sbPath = [string]$e.Properties[4].Value
-            if ($sbPath -match '(?i)cheatscanner' -or $sbText.Contains('MCSCANNER-RULES') -or $sbText.Contains('Find-BypassCommands') -or $sbText.Contains('Minecraft Cheat Scanner') -or $sbText.Contains('Liquid SS Tool')) { $own[[string]$e.Properties[3].Value] = 1 }
+            if ($sbPath -match '(?i)cheatscanner' -or $sbText.Contains('MCSCANNER-RULES') -or $sbText.Contains('Find-BypassCommands') -or $sbText.Contains('Minecraft Cheat Scanner') -or $sbText.Contains('Liquid SS Tool') -or $sbText.Contains('Aeris SS Tool')) { $own[[string]$e.Properties[3].Value] = 1 }
         }
         $hits = 0
         foreach ($e in $ev) {
@@ -2851,7 +2851,7 @@ if ($CliSystem) {
 }
 if ($CliAll) {
     $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
-    "Liquid SS Tool - full console run, {0}, admin: {1}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm'), $isAdm
+    "Aeris SS Tool - full console run, {0}, admin: {1}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm'), $isAdm
     foreach ($part in @(@('SYSTEM', { Test-System }), @('HOW CODE GETS IN', { Test-Injection }), @('BYPASS CHECKS', { Test-Bypass }))) {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         "`n===== $($part[0])"
@@ -2966,7 +2966,7 @@ $listener = New-Object Net.Sockets.TcpListener([Net.IPAddress]::Loopback, $Port)
 $listener.Start()
 $Port = $listener.LocalEndpoint.Port
 $url = "http://127.0.0.1:$Port/?t=$token"
-Write-Host "Liquid SS Tool is running: $url"
+Write-Host "Aeris is running: $url"
 Write-Host 'Closing the window stops the tool.'
 if (-not $NoOpen) {
     try { Start-Process msedge.exe "--app=$url --window-size=1280,880" } catch { Start-Process $url }

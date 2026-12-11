@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Liquid SS Tool</title>
+<title>Aeris SS Tool</title>
 <style>
   :root { --bg: #0a1633; --card: rgba(20, 38, 80, 0.55); --line: rgba(156, 192, 255, 0.18); --text: #eef3ff; --sub: #9fb2d6; --accent: #6ca0ff; --ok: #7ee0a0; --warn: #f2d479; --bad: #ff6b81; }
   * { box-sizing: border-box; }
@@ -78,7 +78,7 @@
 <body>
 <div class="wrap">
   <aside>
-    <h1>Liquid SS Tool</h1>
+    <h1>Aeris</h1>
     <p class="lead">Minecraft screenshare tool for FFA / PvP staff. Only reads, never changes anything.</p>
     <div class="panel">
       <div class="score">
@@ -379,8 +379,8 @@ $('all').onclick = async () => {
 $('report').onclick = () => {
   const d = new Date().toLocaleString('en-GB');
   const list = allFindings();
-  let h = '<!doctype html><meta charset="utf-8"><title>Liquid SS Tool report</title><style>body{font:14px/1.5 Segoe UI,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;color:#111}h2{margin-top:26px;border-bottom:1px solid #ddd}.F{color:#c0263d;font-weight:700}.W{color:#a87a00;font-weight:700}li{margin:3px 0}</style>';
-  h += '<h1>Liquid SS Tool - Minecraft screenshare report</h1><p>' + esc(d) + ' · Result: <b>' + esc($('scoreLabel').textContent) + '</b> (' + esc($('scoreSub').textContent) + ')</p>';
+  let h = '<!doctype html><meta charset="utf-8"><title>Aeris SS Tool report</title><style>body{font:14px/1.5 Segoe UI,sans-serif;max-width:900px;margin:40px auto;padding:0 20px;color:#111}h2{margin-top:26px;border-bottom:1px solid #ddd}.F{color:#c0263d;font-weight:700}.W{color:#a87a00;font-weight:700}li{margin:3px 0}</style>';
+  h += '<h1>Aeris - Minecraft screenshare report</h1><p>' + esc(d) + ' · Result: <b>' + esc($('scoreLabel').textContent) + '</b> (' + esc($('scoreSub').textContent) + ')</p>';
   h += '<h2>Findings</h2><ul>' + (list.map((f) => '<li><span class="' + (RANK[f.level] === 3 ? 'F' : 'W') + '">' + f.level + '</span> ' + esc(f.text) + '</li>').join('') || '<li>Nothing found.</li>') + '</ul>';
   if (state.mods) h += '<h2>Mods & versions (' + state.mods.length + ')</h2><ul>' + state.mods.map((m) => '<li><b>' + m.Verdict + '</b> ' + esc(m.Path) + '<br>' + arr(m.Reasons).map(esc).join('<br>') + '</li>').join('') + '</ul>';
   for (const [pid, fs] of Object.entries(state.procChecks)) h += '<h2>Process ' + pid + '</h2><ul>' + fs.map((f) => '<li><b>' + f.Level + '</b> ' + esc(f.Text) + '</li>').join('') + '</ul>';
@@ -391,7 +391,7 @@ $('report').onclick = () => {
   h += '<p><i>A flag is a hint for review, not proof.</i></p>';
   const a = document.createElement('a');
   a.href = URL.createObjectURL(new Blob([h], { type: 'text/html' }));
-  a.download = 'liquid-ss-report-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.html';
+  a.download = 'aeris-ss-report-' + new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.html';
   a.click();
 };
 $('elevate').onclick = async () => { await api('/api/elevate', {}); document.body.innerHTML = '<p style="padding:40px">Restarting as administrator … this window can be closed.</p>'; setTimeout(() => window.close(), 1500); };
