@@ -1,7 +1,7 @@
 <#
   Aeris SS Tool (Minecraft Cheat Scanner) - one-line start from GitHub.
 
-    irm https://raw.githubusercontent.com/devin23r/liquid-ss-tool/main/run.ps1 | iex
+    irm https://raw.githubusercontent.com/devin23r/aeris/main/run.ps1 | iex
 
   Downloads CheatScanner.ps1 and CheatScanner.html into %TEMP%\AerisSSTool
   and starts the scanner from there. Nothing is installed; the scanner only reads.
@@ -9,7 +9,7 @@
 #>
 & {
     $ErrorActionPreference = 'Stop'
-    $base = 'https://raw.githubusercontent.com/devin23r/liquid-ss-tool/main'
+    $base = 'https://raw.githubusercontent.com/devin23r/aeris/main'
     $dir = Join-Path $env:TEMP 'AerisSSTool'
     try { [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12 } catch { }
     $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)

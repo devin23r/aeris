@@ -10,7 +10,7 @@ A flag is a hint for a human to review, not proof.
 **One command (for the person being checked):** open PowerShell **as administrator** and paste:
 
 ```powershell
-irm https://raw.githubusercontent.com/devin23r/liquid-ss-tool/main/run.ps1 | iex
+irm https://raw.githubusercontent.com/devin23r/aeris/main/run.ps1 | iex
 ```
 
 It downloads the newest `CheatScanner.ps1` and `CheatScanner.html` into `%TEMP%\AerisSSTool` and starts the scanner. Nothing is installed. Windows Defender sometimes blocks `irm … | iex` commands in general (it did the same with other screenshare tools); then download the two files from this repository and start them by hand.
