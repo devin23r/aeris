@@ -21,6 +21,7 @@ param(
     [switch]$Deep,
     [switch]$CliSystem,
     [switch]$CliBypass,
+    [switch]$CliServices,
     [switch]$CliInject,
     [switch]$CliAll,
     [switch]$NoOpen,
@@ -1743,6 +1744,73 @@ function Get-GoneLevel([string]$p) {
     if ((($p -split '\\')[-1]) -match '(?i)setup|install|webinst|update|uninst|bootstrap|vc_?redist|dotnet|_is\d') { 'INFO' } else { 'WARNING' }
 }
 
+# Services and drivers that record which programs ran: one status row per service
+# (state, start type, when it started) plus findings when one is off or was restarted.
+function Test-Services {
+    $out = New-Object System.Collections.Generic.List[object]
+    $add = { param($level, $area, $text) $out.Add([pscustomobject]@{ Level = $level; Area = $area; Text = $text }) }
+    $now = Get-Date
+    $boot = (Get-CimInstance Win32_OperatingSystem).LastBootUpTime
+    $fmt = 'yyyy-MM-dd HH:mm'
+    $since = { param([datetime]$t) $d = $t - $boot; '{0}h {1:00}m after boot' -f [int][math]::Floor($d.TotalHours), $d.Minutes }
+    # status row: Level is the worst finding for this service, so the table can colour it
+    $row = { param($level, $name, $display, $state, $mode, $started, $note)
+        $text = '{0,-9} {1} - {2} / {3}, {4}' -f $name, $display, $state, $mode, $(if ($started) { 'started ' + $started } else { $note })
+        $out.Add([pscustomobject]@{ Level = $level; Area = 'Service status'; Text = $text; Svc = $name; Display = $display; State = $state; StartMode = $mode; Started = $started; Note = $note }) }
+
+    # Level when disabled / stopped, why it matters, and whether it starts on demand
+    # (on-demand services may be stopped or start late without anyone touching them).
+    $info = [ordered]@{
+        'SysMain'  = @('WARNING', 'SysMain: writes the Prefetch (list of started programs). Often switched off by "PC tweaks", but it also hides traces - ask when and why', $false)
+        'PcaSvc'   = @('WARNING', 'Program Compatibility Assistant: remembers started programs', $false)
+        'DPS'      = @('WARNING', 'Diagnostic Policy Service: keeps traces of started programs in memory', $false)
+        'EventLog' = @('FLAGGED', 'Windows Event Log: without it nothing is logged', $false)
+        'Schedule' = @('FLAGGED', 'Task Scheduler: Windows does not let you switch it off normally, so this was done through the registry', $false)
+        'DusmSvc'  = @('WARNING', 'Data Usage: records how much network each program used (SRUM), also for deleted programs', $false)
+        'Appinfo'  = @('WARNING', 'Application Information: starts programs as administrator (UAC); off means "Run as admin" breaks', $true)
+        'CDPSvc'   = @('WARNING', 'Connected Devices Platform: feeds the activity history (which programs and files were used)', $false)
+    }
+    foreach ($name in $info.Keys) {
+        try {
+            $lvl, $why, $onDemand = $info[$name]
+            $s = Get-CimInstance Win32_Service -Filter "Name='$name'"
+            if (-not $s) {
+                & $row $lvl $name '' 'Missing' '' $null 'service does not exist'
+                & $add $lvl 'Services' "$name service is missing. $why."
+                continue
+            }
+            $p = $null
+            if ($s.State -eq 'Running' -and $s.ProcessId) { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($s.ProcessId)" }
+            $started = $null; $note = 'not running'
+            if ($p -and $p.CreationDate) { $started = '{0} ({1})' -f $p.CreationDate.ToString('yyyy-MM-dd HH:mm:ss'), (& $since $p.CreationDate) }
+            elseif ($s.State -eq 'Running') { $note = 'start time unknown' }
+
+            $rowLvl = 'CLEAN'
+            if ($s.StartMode -eq 'Disabled') { $rowLvl = $lvl; & $add $lvl 'Services' "$($s.DisplayName) is DISABLED. $why." }
+            elseif ($s.State -ne 'Running') {
+                $rowLvl = if ($onDemand -or ($name -eq 'DPS' -and $s.StartMode -eq 'Manual')) { 'INFO' } else { $lvl }
+                & $add $rowLvl 'Services' "$($s.DisplayName) is not running (start: $($s.StartMode)). $why."
+            } elseif ($p -and -not $onDemand -and $p.CreationDate -gt $boot.AddMinutes(30)) {
+                $rowLvl = switch ($name) { 'EventLog' { 'FLAGGED' } 'DPS' { 'INFO' } default { 'WARNING' } }
+                & $add $rowLvl 'Services' ('{0} was (re)started at {1}, {2}. Restarting it clears the traces it held in memory.' -f $s.DisplayName, $p.CreationDate.ToString($fmt), (& $since $p.CreationDate))
+            }
+            & $row $rowLvl $name $s.DisplayName $s.State $s.StartMode $started $note
+        } catch { & $add 'INFO' 'Services' ("Could not check ${name}: " + $_.Exception.Message) }
+    }
+    try {
+        $bam = Get-CimInstance Win32_SystemDriver -Filter "Name='bam'"
+        if (-not $bam) {
+            & $row 'WARNING' 'Bam' '' 'Missing' '' $null 'driver does not exist'
+            & $add 'WARNING' 'Services' 'BAM driver (Background Activity Moderator, logs every started program) not found.'
+        } else {
+            $bad = $bam.StartMode -eq 'Disabled' -or $bam.State -ne 'Running'
+            & $row $(if ($bad) { 'FLAGGED' } else { 'CLEAN' }) 'Bam' $bam.DisplayName $bam.State $bam.StartMode $null 'driver, no start time'
+            if ($bad) { & $add 'FLAGGED' 'Services' "BAM driver (logs every started program) is $($bam.State) / $($bam.StartMode). It is only switched off to hide traces." }
+        }
+    } catch { & $add 'INFO' 'Services' ('Could not check the BAM driver: ' + $_.Exception.Message) }
+    $out
+}
+
 function Test-Bypass {
     $out = New-Object System.Collections.Generic.List[object]
     $add = { param($level, $area, $text) $out.Add([pscustomobject]@{ Level = $level; Area = $area; Text = $text }) }
@@ -1760,55 +1828,12 @@ function Test-Bypass {
         else { & $add 'INFO' 'Restart' ('PC running since {0} ({1}).' -f $boot.ToString($fmt), (& $ago $boot)) }
     }
 
-    # ---- 2. services and drivers that record which programs ran
-    & $try 'Services' {
-        # Level when disabled / stopped, why it matters, and whether it starts on demand
-        # (on-demand services may be stopped or start late without anyone touching them).
-        $info = [ordered]@{
-            'SysMain'  = @('WARNING', 'SysMain: writes the Prefetch (list of started programs). Often switched off by "PC tweaks", but it also hides traces - ask when and why', $false)
-            'PcaSvc'   = @('WARNING', 'Program Compatibility Assistant: remembers started programs', $false)
-            'DPS'      = @('WARNING', 'Diagnostic Policy Service: keeps traces of started programs in memory', $false)
-            'EventLog' = @('FLAGGED', 'Windows Event Log: without it nothing is logged', $false)
-            'Schedule' = @('FLAGGED', 'Task Scheduler: Windows does not let you switch it off normally, so this was done through the registry', $false)
-            'DusmSvc'  = @('WARNING', 'Data Usage: records how much network each program used (SRUM), also for deleted programs', $false)
-            'Appinfo'  = @('WARNING', 'Application Information: starts programs as administrator (UAC); off means "Run as admin" breaks', $true)
-            'CDPSvc'   = @('WARNING', 'Connected Devices Platform: feeds the activity history (which programs and files were used)', $false)
-        }
-        $since = { param([datetime]$t) $d = $t - $boot; '{0}h {1:00}m after boot' -f [int][math]::Floor($d.TotalHours), $d.Minutes }
-        foreach ($name in $info.Keys) {
-            $lvl, $why, $onDemand = $info[$name]
-            $s = Get-CimInstance Win32_Service -Filter "Name='$name'"
-            if (-not $s) {
-                & $add 'INFO' 'Service status' ('{0,-9} missing' -f $name)
-                & $add $lvl 'Services' "$name service is missing. $why."
-                continue
-            }
-            $p = $null
-            if ($s.State -eq 'Running' -and $s.ProcessId) { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($s.ProcessId)" }
-
-            # status row for every service, like the SERVICE STATUS list of other SS tools
-            $when = if ($p -and $p.CreationDate) { 'started {0} ({1})' -f $p.CreationDate.ToString('yyyy-MM-dd HH:mm:ss'), (& $since $p.CreationDate) } else { 'start time unknown' }
-            if ($s.State -ne 'Running') { $when = 'not running' }
-            & $add 'INFO' 'Service status' ('{0,-9} {1} - {2} / {3}, {4}' -f $name, $s.DisplayName, $s.State, $s.StartMode, $when)
-
-            if ($s.StartMode -eq 'Disabled') { & $add $lvl 'Services' "$($s.DisplayName) is DISABLED. $why." }
-            elseif ($s.State -ne 'Running') {
-                $l = if ($onDemand -or ($name -eq 'DPS' -and $s.StartMode -eq 'Manual')) { 'INFO' } else { $lvl }
-                & $add $l 'Services' "$($s.DisplayName) is not running (start: $($s.StartMode)). $why."
-            } elseif ($p -and -not $onDemand -and $p.CreationDate -gt $boot.AddMinutes(30)) {
-                $l = switch ($name) { 'EventLog' { 'FLAGGED' } 'DPS' { 'INFO' } default { 'WARNING' } }
-                & $add $l 'Services' ('{0} was (re)started at {1}, {2}. Restarting it clears the traces it held in memory.' -f $s.DisplayName, $p.CreationDate.ToString($fmt), (& $since $p.CreationDate))
-            }
-        }
-        $bam = Get-CimInstance Win32_SystemDriver -Filter "Name='bam'"
-        if (-not $bam) { & $add 'INFO' 'Service status' 'Bam       missing' }
-        else { & $add 'INFO' 'Service status' ('{0,-9} {1} - {2} / {3} (driver: no start time)' -f 'Bam', $bam.DisplayName, $bam.State, $bam.StartMode) }
-        if (-not $bam) { & $add 'WARNING' 'Services' 'BAM driver (Background Activity Moderator, logs every started program) not found.' }
-        elseif ($bam.StartMode -eq 'Disabled' -or $bam.State -ne 'Running') { & $add 'FLAGGED' 'Services' "BAM driver (logs every started program) is $($bam.State) / $($bam.StartMode). It is only switched off to hide traces." }
+    # ---- 2. Explorer restarted (service checks have their own section: Test-Services)
+    & $try 'Explorer' {
         foreach ($e in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'")) {
             if ($e.CreationDate -gt $boot.AddMinutes(30)) {
                 $l = if ($e.CreationDate -gt $now.AddMinutes(-30)) { 'WARNING' } else { 'INFO' }
-                & $add $l 'Services' ('Explorer was restarted at {0} ({1}). Restarting Explorer clears traces in its memory; it also happens after crashes or theme tools.' -f $e.CreationDate.ToString($fmt), (& $ago $e.CreationDate))
+                & $add $l 'Explorer' ('Explorer was restarted at {0} ({1}). Restarting Explorer clears traces in its memory; it also happens after crashes or theme tools.' -f $e.CreationDate.ToString($fmt), (& $ago $e.CreationDate))
             }
         }
     }
@@ -2870,7 +2895,7 @@ if ($CliSystem) {
 if ($CliAll) {
     $isAdm = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
     "Aeris SS Tool - full console run, {0}, admin: {1}" -f (Get-Date).ToString('yyyy-MM-dd HH:mm'), $isAdm
-    foreach ($part in @(@('SYSTEM', { Test-System }), @('HOW CODE GETS IN', { Test-Injection }), @('BYPASS CHECKS', { Test-Bypass }))) {
+    foreach ($part in @(@('SYSTEM', { Test-System }), @('HOW CODE GETS IN', { Test-Injection }), @('BYPASS CHECKS', { Test-Bypass }), @('SERVICES', { Test-Services }))) {
         $sw = [Diagnostics.Stopwatch]::StartNew()
         "`n===== $($part[0])"
         try { foreach ($f in (& $part[1])) { '{0,-8} {1,-16} {2}' -f $f.Level, $f.Area, $f.Text } } catch { "ERROR    $($_.Exception.Message) (line $($_.InvocationInfo.ScriptLineNumber))" }
@@ -2884,6 +2909,10 @@ if ($CliAll) {
 }
 if ($CliInject) {
     foreach ($f in (Test-Injection)) { '{0,-8} {1,-14} {2}' -f $f.Level, $f.Area, $f.Text }
+    return
+}
+if ($CliServices) {
+    foreach ($f in (Test-Services)) { '{0,-8} {1,-16} {2}' -f $f.Level, $f.Area, $f.Text }
     return
 }
 if ($CliBypass) {
@@ -2937,6 +2966,7 @@ function Invoke-Api([string]$Method, [string]$Path, [string]$Body) {
         '/api/procs' { return @(Get-JavaProcesses) }
         '/api/proc' { return @(Test-JavaProcess ([int]$q.pid) ([bool]$q.deep)) }
         '/api/system' { return @(Test-System) }
+        '/api/services' { return @(Test-Services) }
         '/api/bypass' { return @(Test-Bypass) }
         '/api/inject' { return @(Test-Injection) }
         '/api/elevate' {

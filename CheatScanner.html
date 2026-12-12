@@ -56,7 +56,7 @@
   .tag { font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; }
   .FLAGGED .tag, .tag.FLAGGED { color: var(--bad); } .SUSPICIOUS .tag, .WARNING .tag, .tag.WARNING { color: var(--warn); }
   .CLEAN .tag, .tag.CLEAN { color: var(--ok); } .INFO .tag, .tag.INFO { color: var(--sub); } .ERROR .tag { color: var(--bad); }
-  .only-bad .card.CLEAN, .only-bad .finding.INFO, .only-bad .finding.CLEAN { display: none; }
+  .only-bad tr.CLEAN, .only-bad tr.INFO, .only-bad .card.CLEAN, .only-bad .finding.INFO, .only-bad .finding.CLEAN { display: none; }
   .finding { display: grid; grid-template-columns: 92px 120px 1fr; gap: 10px; padding: 8px 4px; border-top: 1px solid var(--line); font-size: 14px; word-break: break-word; }
   .finding.noarea { grid-template-columns: 92px 1fr; }
   .finding .area { color: var(--sub); font-size: 13px; }
@@ -72,6 +72,14 @@
   label.inline input { accent-color: var(--accent); }
   .proc { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; }
   .proc code { display: block; color: var(--sub); font-size: 12px; max-height: 3.2em; overflow: hidden; word-break: break-all; }
+  table.svc { width: 100%; border-collapse: collapse; margin-top: 12px; font-size: 14px; }
+  table.svc th { text-align: left; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sub); padding: 6px 8px; }
+  table.svc td { padding: 8px; border-top: 1px solid var(--line); vertical-align: top; }
+  table.svc td:first-child { font-weight: 700; white-space: nowrap; }
+  table.svc .when { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  table.svc .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: var(--ok); }
+  table.svc tr.WARNING .dot { background: var(--warn); } table.svc tr.FLAGGED .dot { background: var(--bad); } table.svc tr.INFO .dot { background: var(--sub); }
+  table.svc tr.WARNING td { background: rgba(242, 212, 121, 0.06); } table.svc tr.FLAGGED td { background: rgba(255, 107, 129, 0.08); }
   footer { color: var(--sub); font-size: 12px; text-align: center; grid-column: 1 / -1; }
 </style>
 </head>
@@ -98,7 +106,8 @@
       <a href="#s-sys">3 · System check</a>
       <a href="#s-inj">4 · How code gets in</a>
       <a href="#s-byp">5 · Bypass checks</a>
-      <a href="#s-time">6 · Timeline</a>
+      <a href="#s-svc">6 · Services</a>
+      <a href="#s-time">7 · Timeline</a>
     </nav>
   </aside>
 
@@ -158,7 +167,7 @@
 
     <section id="s-byp">
       <h2>5 · Bypass checks</h2>
-      <p class="hint">Signs that traces were switched off, cleared or hidden before the screenshare: stopped or disabled trace services (SysMain, PCA, DPS, Event Log, BAM), cleared event logs, a recreated file journal and (as admin) jars / programs deleted or renamed in it, an emptied Prefetch and (as admin) every jar Java loaded, Defender detections, switched-off protection and new exclusions, Shimcache, bypass commands in the PowerShell history, programs that ran and were deleted, opened files that are gone now, disguised jars and hidden data streams, mod download sources, mods that were loaded in a recent game (Lunar / Fabric logs) but are gone now, mods removed from the mods folder, jars outside the Minecraft folders, USB sticks, Minecraft logs, a fresh restart and an emptied recycle bin.</p>
+      <p class="hint">Signs that traces were switched off, cleared or hidden before the screenshare: start-type changes and stops of trace services in the event log, cleared event logs, a recreated file journal and (as admin) jars / programs deleted or renamed in it, an emptied Prefetch and (as admin) every jar Java loaded, Defender detections, switched-off protection and new exclusions, Shimcache, bypass commands in the PowerShell history, programs that ran and were deleted, opened files that are gone now, disguised jars and hidden data streams, mod download sources, mods that were loaded in a recent game (Lunar / Fabric logs) but are gone now, mods removed from the mods folder, jars outside the Minecraft folders, USB sticks, Minecraft logs, a fresh restart and an emptied recycle bin.</p>
       <div class="row">
         <button id="bypBtn">Run bypass checks</button>
         <label class="inline"><input type="checkbox" id="onlyBadByp"> only show warnings</label>
@@ -166,8 +175,18 @@
       <div id="bypOut"></div>
     </section>
 
+    <section id="s-svc">
+      <h2>6 · Services</h2>
+      <p class="hint">Checks if every service that records program use is ON or OFF: SysMain, PcaSvc, DPS, EventLog, Schedule, DusmSvc, Appinfo, CDPSvc and the BAM driver. Something switched OFF is a reason to ask why.</p>
+      <div class="row">
+        <button id="svcBtn">Check services</button>
+        <label class="inline"><input type="checkbox" id="onlyBadSvc"> only show OFF</label>
+      </div>
+      <div id="svcOut"></div>
+    </section>
+
     <section id="s-time">
-      <h2>6 · Timeline</h2>
+      <h2>7 · Timeline</h2>
       <p class="hint">Everything that was found, sorted by time: when a cheat was downloaded, opened, enabled, when protection was switched off and when traces were deleted. It fills in by itself after each scan. Ask about the order: a cheat used first and a bypass right after it tells the story.</p>
       <div class="row">
         <label class="inline"><input type="checkbox" id="timeInfo"> also show info entries with a time</label>
@@ -184,7 +203,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const arr = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
 const RANK = { FLAGGED: 3, ERROR: 3, SUSPICIOUS: 2, WARNING: 2, CLEAN: 1, INFO: 0 };
-const state = { mods: null, folders: [], procChecks: {}, system: null, inject: null, bypass: null };
+const state = { mods: null, folders: [], procChecks: {}, system: null, inject: null, bypass: null, services: null };
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'X-Token': T, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -200,11 +219,11 @@ function allFindings() {
     list.push({ level: m.Verdict, text: m.Name + ': ' + (rs.find((x) => !/^Minecraft game jar/.test(x)) || rs[0]) });
   }
   for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) if (RANK[f.Level] >= 2) list.push({ level: f.Level, text: 'PID ' + pid + ': ' + f.Text });
-  for (const k of ['system', 'inject', 'bypass']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2) list.push({ level: f.Level, text: f.Area + ': ' + f.Text });
+  for (const k of ['system', 'inject', 'bypass', 'services']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2 && f.Area !== 'Service status') list.push({ level: f.Level, text: f.Area + ': ' + f.Text });
   return list.sort((a, b) => RANK[b.level] - RANK[a.level]);
 }
 function updateScore() {
-  const any = state.mods || Object.keys(state.procChecks).length || state.system || state.inject || state.bypass;
+  const any = state.mods || Object.keys(state.procChecks).length || state.system || state.inject || state.bypass || state.services;
   const list = allFindings();
   const flagged = list.filter((f) => RANK[f.level] === 3).length, warn = list.filter((f) => RANK[f.level] === 2).length;
   const ring = $('ring');
@@ -219,7 +238,7 @@ function updateScore() {
   renderTimeline();
 }
 
-// ======================= 6. timeline: every finding with a time, oldest first
+// ======================= 7. timeline: every finding with a time, oldest first
 const TIME_RX = /(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?/;
 function timelineEntries(withInfo) {
   const out = [], seen = new Set();
@@ -237,7 +256,7 @@ function timelineEntries(withInfo) {
     push(m.Verdict === 'SUSPICIOUS' ? 'WARNING' : m.Verdict, 'Mod file changed', m.Path + ': ' + (rs.find((x) => !/^Minecraft game jar/.test(x)) || rs[0]), m.Changed);
   }
   for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) if (RANK[f.Level] >= 2 || withInfo) push(f.Level, 'PID ' + pid, f.Text);
-  for (const k of ['system', 'inject', 'bypass']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2 || (withInfo && f.Level === 'INFO')) push(f.Level, f.Area, f.Text);
+  for (const k of ['system', 'inject', 'bypass', 'services']) for (const f of arr(state[k])) if (f.Area !== 'Service status' && (RANK[f.Level] >= 2 || (withInfo && f.Level === 'INFO'))) push(f.Level, f.Area, f.Text);
   return out.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time));
 }
 function renderTimeline() {
@@ -366,6 +385,26 @@ function findingSection(key, route, btn, out, only, busyText) {
 const runInject = findingSection('inject', '/api/inject', 'injBtn', 'injOut', 'onlyBadInj', 'Checking Java options, launcher settings, version files, Java installations and Windows DLL tricks …');
 const runBypass = findingSection('bypass', '/api/bypass', 'bypBtn', 'bypOut', 'onlyBadByp', 'Checking services, event logs, file journal, program traces, command history, hidden jars and logs (about 20 s) …');
 
+// ======================= 6. services: status table + findings
+async function runServices() {
+  const out = $('svcOut');
+  $('svcBtn').disabled = true;
+  out.innerHTML = '<div class="status muted"><span class="spin"></span>Checking services …</div>';
+  try {
+    state.services = arr(await api('/api/services'));
+    const rows = state.services.filter((f) => f.Area === 'Service status');
+    const on = (r) => r.State === 'Running';
+    const off = rows.filter((r) => !on(r));
+    out.innerHTML = '<div class="status">' + (off.length ? '<span class="tag FLAGGED">' + off.length + ' OFF</span> · ' : '') + '<span class="tag CLEAN">' + (rows.length - off.length) + ' / ' + rows.length + ' ON</span></div>' +
+      '<table class="svc" id="svcTable"><tr><th>Service</th><th>Name</th><th>On / Off</th><th>Start type</th></tr>' + rows.map((r) =>
+        '<tr class="' + (on(r) ? 'CLEAN' : 'FLAGGED') + '"><td><span class="dot"></span>' + esc(r.Svc) + '</td><td>' + esc(r.Display) + '</td><td><span class="tag ' + (on(r) ? 'CLEAN">ON' : 'FLAGGED">OFF') + '</span></td><td>' + esc(r.StartMode) + '</td></tr>').join('') + '</table>';
+    $('svcTable').classList.toggle('only-bad', $('onlyBadSvc').checked);
+    updateScore();
+  } finally { $('svcBtn').disabled = false; }
+}
+$('svcBtn').onclick = runServices;
+$('onlyBadSvc').onchange = (e) => { const l = $('svcTable'); if (l) l.classList.toggle('only-bad', e.target.checked); };
+
 // ======================= everything, report, admin, quit
 $('all').onclick = async () => {
   $('all').disabled = true;
@@ -373,7 +412,7 @@ $('all').onclick = async () => {
   const step = async (fn, box) => { try { await fn(); } catch (e) { $(box).innerHTML = '<div class="status" style="color:var(--bad)">Error: ' + esc(e.message) + '</div>'; } };
   try {
     await step(scanMods, 'modsOut'); await step(() => findProcs(true), 'procsOut'); await step(runSystem, 'sysOut');
-    await step(runInject, 'injOut'); await step(runBypass, 'bypOut');
+    await step(runInject, 'injOut'); await step(runBypass, 'bypOut'); await step(runServices, 'svcOut');
   } finally { $('all').disabled = false; }
 };
 $('report').onclick = () => {
@@ -384,7 +423,7 @@ $('report').onclick = () => {
   h += '<h2>Findings</h2><ul>' + (list.map((f) => '<li><span class="' + (RANK[f.level] === 3 ? 'F' : 'W') + '">' + f.level + '</span> ' + esc(f.text) + '</li>').join('') || '<li>Nothing found.</li>') + '</ul>';
   if (state.mods) h += '<h2>Mods & versions (' + state.mods.length + ')</h2><ul>' + state.mods.map((m) => '<li><b>' + m.Verdict + '</b> ' + esc(m.Path) + '<br>' + arr(m.Reasons).map(esc).join('<br>') + '</li>').join('') + '</ul>';
   for (const [pid, fs] of Object.entries(state.procChecks)) h += '<h2>Process ' + pid + '</h2><ul>' + fs.map((f) => '<li><b>' + f.Level + '</b> ' + esc(f.Text) + '</li>').join('') + '</ul>';
-  for (const [k, title] of [['system', 'System'], ['inject', 'How code gets in'], ['bypass', 'Bypass checks']])
+  for (const [k, title] of [['system', 'System'], ['inject', 'How code gets in'], ['bypass', 'Bypass checks'], ['services', 'Services']])
     if (state[k]) h += '<h2>' + title + '</h2><ul>' + state[k].map((f) => '<li><b>' + f.Level + '</b> [' + esc(f.Area) + '] ' + esc(f.Text) + '</li>').join('') + '</ul>';
   const tl = timelineEntries(false);
   if (tl.length) h += '<h2>Timeline</h2><ul>' + tl.map((e) => '<li><b>' + esc(e.day + ' ' + e.time) + '</b> <span class="' + (RANK[e.level] === 3 ? 'F' : 'W') + '">' + e.level + '</span> [' + esc(e.area) + '] ' + esc(e.text) + '</li>').join('') + '</ul>';
