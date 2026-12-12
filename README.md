@@ -71,7 +71,7 @@ Section 2 also shows how code got into a **running** game: a Java agent attached
 - Jars that pretend to be a mod but are a java agent loader, with encrypted class blobs (how Doomsday-style clients work) are flagged in section 1.
 
 **5 · Bypass checks**
-- Trace services stopped, disabled or restarted: SysMain, PCA, DPS, Event Log, BAM driver; Explorer restarts.
+- Service status list (like other SS tools): SysMain, PcaSvc, DPS, EventLog, Schedule, DusmSvc, Appinfo, CDPSvc and the BAM driver, each with state, start type and the time it started. Flags services that are disabled, stopped, or restarted after boot; Explorer restarts.
 - Cleared event logs, start-type changes of those services, a recreated NTFS file journal, an emptied or switched-off Prefetch.
 - Bypass commands in the PowerShell history and PowerShell script log (stopping services, clearing logs, deleting the journal / Prefetch / BAM …).
 - Program traces (UserAssist, MuiCache, and BAM as admin): known tools, and programs that ran and are deleted now.

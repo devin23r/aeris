@@ -1688,7 +1688,7 @@ public static class CsForensic {
 # Commands that switch off or wipe the traces a screenshare relies on.
 function Find-BypassCommands([string[]]$Lines, [string]$Source) {
     # MCSCANNER-RULES (marker: script blocks holding these rules are this tool, not a user command)
-    $svc = '(sysmain|pcasvc|dps|eventlog|bam|appinfo|diagtrack)'
+    $svc = '(sysmain|pcasvc|dps|eventlog|bam|appinfo|diagtrack|schedule|dusmsvc|cdpsvc)'
     $rules = @(
         @('FLAGGED', "\b(sc|sc\.exe)\s+(stop|config|delete|pause)\s+`"?$svc\b", 'stops or changes a service that records program use'),
         @('FLAGGED', "\bnet(1)?\s+stop\s+`"?$svc\b", 'stops a service that records program use'),
@@ -1762,29 +1762,47 @@ function Test-Bypass {
 
     # ---- 2. services and drivers that record which programs ran
     & $try 'Services' {
-        $info = @{
-            'EventLog' = @('FLAGGED', 'Windows Event Log: without it nothing is logged')
-            'SysMain'  = @('WARNING', 'SysMain: writes the Prefetch (list of started programs). Often switched off by "PC tweaks", but it also hides traces - ask when and why')
-            'PcaSvc'   = @('WARNING', 'Program Compatibility Assistant: remembers started programs')
-            'DPS'      = @('WARNING', 'Diagnostic Policy Service: keeps traces of started programs in memory')
+        # Level when disabled / stopped, why it matters, and whether it starts on demand
+        # (on-demand services may be stopped or start late without anyone touching them).
+        $info = [ordered]@{
+            'SysMain'  = @('WARNING', 'SysMain: writes the Prefetch (list of started programs). Often switched off by "PC tweaks", but it also hides traces - ask when and why', $false)
+            'PcaSvc'   = @('WARNING', 'Program Compatibility Assistant: remembers started programs', $false)
+            'DPS'      = @('WARNING', 'Diagnostic Policy Service: keeps traces of started programs in memory', $false)
+            'EventLog' = @('FLAGGED', 'Windows Event Log: without it nothing is logged', $false)
+            'Schedule' = @('FLAGGED', 'Task Scheduler: Windows does not let you switch it off normally, so this was done through the registry', $false)
+            'DusmSvc'  = @('WARNING', 'Data Usage: records how much network each program used (SRUM), also for deleted programs', $false)
+            'Appinfo'  = @('WARNING', 'Application Information: starts programs as administrator (UAC); off means "Run as admin" breaks', $true)
+            'CDPSvc'   = @('WARNING', 'Connected Devices Platform: feeds the activity history (which programs and files were used)', $false)
         }
+        $since = { param([datetime]$t) $d = $t - $boot; '{0}h {1:00}m after boot' -f [int][math]::Floor($d.TotalHours), $d.Minutes }
         foreach ($name in $info.Keys) {
+            $lvl, $why, $onDemand = $info[$name]
             $s = Get-CimInstance Win32_Service -Filter "Name='$name'"
-            if (-not $s) { & $add 'FLAGGED' 'Services' "$name service is missing."; continue }
-            $lvl, $why = $info[$name]
+            if (-not $s) {
+                & $add 'INFO' 'Service status' ('{0,-9} missing' -f $name)
+                & $add $lvl 'Services' "$name service is missing. $why."
+                continue
+            }
+            $p = $null
+            if ($s.State -eq 'Running' -and $s.ProcessId) { $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($s.ProcessId)" }
+
+            # status row for every service, like the SERVICE STATUS list of other SS tools
+            $when = if ($p -and $p.CreationDate) { 'started {0} ({1})' -f $p.CreationDate.ToString('yyyy-MM-dd HH:mm:ss'), (& $since $p.CreationDate) } else { 'start time unknown' }
+            if ($s.State -ne 'Running') { $when = 'not running' }
+            & $add 'INFO' 'Service status' ('{0,-9} {1} - {2} / {3}, {4}' -f $name, $s.DisplayName, $s.State, $s.StartMode, $when)
+
             if ($s.StartMode -eq 'Disabled') { & $add $lvl 'Services' "$($s.DisplayName) is DISABLED. $why." }
             elseif ($s.State -ne 'Running') {
-                $l = if ($name -eq 'DPS' -and $s.StartMode -eq 'Manual') { 'INFO' } else { $lvl }
+                $l = if ($onDemand -or ($name -eq 'DPS' -and $s.StartMode -eq 'Manual')) { 'INFO' } else { $lvl }
                 & $add $l 'Services' "$($s.DisplayName) is not running (start: $($s.StartMode)). $why."
-            } elseif ($s.ProcessId) {
-                $p = Get-CimInstance Win32_Process -Filter "ProcessId=$($s.ProcessId)"
-                if ($p -and $p.CreationDate -gt $boot.AddMinutes(30)) {
-                    $l = switch ($name) { 'EventLog' { 'FLAGGED' } 'DPS' { 'INFO' } default { 'WARNING' } }
-                    & $add $l 'Services' ('{0} was (re)started at {1}, {2} after boot. Restarting it clears the traces it held in memory.' -f $s.DisplayName, $p.CreationDate.ToString($fmt), ('{0:%h}h {0:%m}m' -f ($p.CreationDate - $boot)))
-                }
+            } elseif ($p -and -not $onDemand -and $p.CreationDate -gt $boot.AddMinutes(30)) {
+                $l = switch ($name) { 'EventLog' { 'FLAGGED' } 'DPS' { 'INFO' } default { 'WARNING' } }
+                & $add $l 'Services' ('{0} was (re)started at {1}, {2}. Restarting it clears the traces it held in memory.' -f $s.DisplayName, $p.CreationDate.ToString($fmt), (& $since $p.CreationDate))
             }
         }
         $bam = Get-CimInstance Win32_SystemDriver -Filter "Name='bam'"
+        if (-not $bam) { & $add 'INFO' 'Service status' 'Bam       missing' }
+        else { & $add 'INFO' 'Service status' ('{0,-9} {1} - {2} / {3} (driver: no start time)' -f 'Bam', $bam.DisplayName, $bam.State, $bam.StartMode) }
         if (-not $bam) { & $add 'WARNING' 'Services' 'BAM driver (Background Activity Moderator, logs every started program) not found.' }
         elseif ($bam.StartMode -eq 'Disabled' -or $bam.State -ne 'Running') { & $add 'FLAGGED' 'Services' "BAM driver (logs every started program) is $($bam.State) / $($bam.StartMode). It is only switched off to hide traces." }
         foreach ($e in @(Get-CimInstance Win32_Process -Filter "Name='explorer.exe'")) {
@@ -1811,7 +1829,7 @@ function Test-Bypass {
             & $add 'WARNING' 'Event logs' ('System log only goes back to {0} and is not full - it was probably cleared or recreated.' -f $oldest.ToString($fmt))
         } else { & $add 'INFO' 'Event logs' ('System log goes back to {0}.' -f $oldest.ToString($fmt)) }
 
-        $watch = 'sysmain|pcasvc|dps|eventlog|bam|appinfo'
+        $watch = 'sysmain|pcasvc|dps|eventlog|bam|appinfo|schedule|dusmsvc|cdpsvc'
         foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7040; StartTime = $now.AddDays(-14) } -ErrorAction SilentlyContinue)) {
             $p = @($e.Properties | ForEach-Object { [string]$_.Value })
             if ($p.Count -ge 4 -and $p[3] -match "^($watch)$") {
@@ -1821,7 +1839,7 @@ function Test-Bypass {
                 & $add $l 'Event logs' ('{0}: start type changed from "{1}" to "{2}" at {3} ({4}).' -f $p[0], $p[1], $p[2], $e.TimeCreated.ToString($fmt), (& $ago $e.TimeCreated))
             }
         }
-        $names = @{}; foreach ($n in 'SysMain', 'PcaSvc', 'DPS', 'EventLog', 'Appinfo') { $s = Get-CimInstance Win32_Service -Filter "Name='$n'"; if ($s) { $names[$s.DisplayName] = $n } }
+        $names = @{}; foreach ($n in 'SysMain', 'PcaSvc', 'DPS', 'EventLog', 'Appinfo', 'Schedule', 'DusmSvc', 'CDPSvc') { $s = Get-CimInstance Win32_Service -Filter "Name='$n'"; if ($s) { $names[$s.DisplayName] = $n } }
         $stops = 0
         foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7036, 7034, 7031; StartTime = $now.AddDays(-7) } -ErrorAction SilentlyContinue)) {
             $p = @($e.Properties | ForEach-Object { [string]$_.Value })
