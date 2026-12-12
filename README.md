@@ -49,6 +49,10 @@ Run PowerShell **as administrator** for full results (DLLs of the game, game mem
 - DLLs inside the game: names of cheats/injectors, DLLs from Temp/Downloads/Desktop, unsigned DLLs. Minecraft's own natives and overlays (Discord, NVIDIA, OBS, Windhawk …) are ignored.
 - Optional deep memory scan for client strings (up to 1.5 GB / 60 s).
 
+**Full PC check** (own button, about a minute)
+- Searches every drive, also USB sticks: every file and folder named like a cheat, injector, autoclicker or trace cleaner.
+- Every jar on the PC is opened and checked like a mod (with the Modrinth check), also jars hidden far from Minecraft. Windows system folders, programming library caches and Lunar's own files are skipped.
+
 **3 · System check**
 - Running autoclickers, injectors, macro tools, Cheat Engine, Process Hacker.
 - Suspicious files in Downloads, Desktop, Documents, Temp and AppData, and in the recycle bin.

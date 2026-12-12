@@ -107,7 +107,8 @@
       <a href="#s-inj">4 · How code gets in</a>
       <a href="#s-byp">5 · Bypass checks</a>
       <a href="#s-svc">6 · Services</a>
-      <a href="#s-time">7 · Timeline</a>
+      <a href="#s-full">7 · Full PC check</a>
+      <a href="#s-time">8 · Timeline</a>
     </nav>
   </aside>
 
@@ -185,8 +186,18 @@
       <div id="svcOut"></div>
     </section>
 
+    <section id="s-full">
+      <h2>7 · Full PC check</h2>
+      <p class="hint">Searches every drive (also USB sticks), not only the usual folders: every file and folder with the name of a cheat, injector, autoclicker or trace cleaner, and every jar on the PC is opened and checked like a mod – also jars hidden far away from Minecraft. Windows system folders and programming library caches are skipped. Takes about a minute, longer on big or slow drives. Not part of “Scan everything”.</p>
+      <div class="row">
+        <button id="fullBtn">Run full PC check</button>
+        <label class="inline"><input type="checkbox" id="onlyBadFull"> only show warnings</label>
+      </div>
+      <div id="fullOut"></div>
+    </section>
+
     <section id="s-time">
-      <h2>7 · Timeline</h2>
+      <h2>8 · Timeline</h2>
       <p class="hint">Everything that was found, sorted by time: when a cheat was downloaded, opened, enabled, when protection was switched off and when traces were deleted. It fills in by itself after each scan. Ask about the order: a cheat used first and a bypass right after it tells the story.</p>
       <div class="row">
         <label class="inline"><input type="checkbox" id="timeInfo"> also show info entries with a time</label>
@@ -203,7 +214,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const arr = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
 const RANK = { FLAGGED: 3, ERROR: 3, SUSPICIOUS: 2, WARNING: 2, CLEAN: 1, INFO: 0 };
-const state = { mods: null, folders: [], procChecks: {}, system: null, inject: null, bypass: null, services: null };
+const state = { mods: null, folders: [], procChecks: {}, system: null, inject: null, bypass: null, services: null, fullpc: null };
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'X-Token': T, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -219,11 +230,11 @@ function allFindings() {
     list.push({ level: m.Verdict, text: m.Name + ': ' + (rs.find((x) => !/^Minecraft game jar/.test(x)) || rs[0]) });
   }
   for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) if (RANK[f.Level] >= 2) list.push({ level: f.Level, text: 'PID ' + pid + ': ' + f.Text });
-  for (const k of ['system', 'inject', 'bypass', 'services']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2 && f.Area !== 'Service status') list.push({ level: f.Level, text: f.Area + ': ' + f.Text });
+  for (const k of ['system', 'inject', 'bypass', 'services', 'fullpc']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2 && f.Area !== 'Service status') list.push({ level: f.Level, text: f.Area + ': ' + f.Text });
   return list.sort((a, b) => RANK[b.level] - RANK[a.level]);
 }
 function updateScore() {
-  const any = state.mods || Object.keys(state.procChecks).length || state.system || state.inject || state.bypass || state.services;
+  const any = state.mods || Object.keys(state.procChecks).length || state.system || state.inject || state.bypass || state.services || state.fullpc;
   const list = allFindings();
   const flagged = list.filter((f) => RANK[f.level] === 3).length, warn = list.filter((f) => RANK[f.level] === 2).length;
   const ring = $('ring');
@@ -238,7 +249,7 @@ function updateScore() {
   renderTimeline();
 }
 
-// ======================= 7. timeline: every finding with a time, oldest first
+// ======================= 8. timeline: every finding with a time, oldest first
 const TIME_RX = /(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?/;
 function timelineEntries(withInfo) {
   const out = [], seen = new Set();
@@ -256,7 +267,7 @@ function timelineEntries(withInfo) {
     push(m.Verdict === 'SUSPICIOUS' ? 'WARNING' : m.Verdict, 'Mod file changed', m.Path + ': ' + (rs.find((x) => !/^Minecraft game jar/.test(x)) || rs[0]), m.Changed);
   }
   for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) if (RANK[f.Level] >= 2 || withInfo) push(f.Level, 'PID ' + pid, f.Text);
-  for (const k of ['system', 'inject', 'bypass', 'services']) for (const f of arr(state[k])) if (f.Area !== 'Service status' && (RANK[f.Level] >= 2 || (withInfo && f.Level === 'INFO'))) push(f.Level, f.Area, f.Text);
+  for (const k of ['system', 'inject', 'bypass', 'services', 'fullpc']) for (const f of arr(state[k])) if (f.Area !== 'Service status' && (RANK[f.Level] >= 2 || (withInfo && f.Level === 'INFO'))) push(f.Level, f.Area, f.Text);
   return out.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time));
 }
 function renderTimeline() {
@@ -383,6 +394,7 @@ function findingSection(key, route, btn, out, only, busyText) {
   return run;
 }
 const runInject = findingSection('inject', '/api/inject', 'injBtn', 'injOut', 'onlyBadInj', 'Checking Java options, launcher settings, version files, Java installations and Windows DLL tricks …');
+const runFull = findingSection('fullpc', '/api/fullpc', 'fullBtn', 'fullOut', 'onlyBadFull', 'Searching every drive and opening every jar … this takes about a minute, keep the window open.');
 const runBypass = findingSection('bypass', '/api/bypass', 'bypBtn', 'bypOut', 'onlyBadByp', 'Checking services, event logs, file journal, program traces, command history, hidden jars and logs (about 20 s) …');
 
 // ======================= 6. services: status table + findings
@@ -423,7 +435,7 @@ $('report').onclick = () => {
   h += '<h2>Findings</h2><ul>' + (list.map((f) => '<li><span class="' + (RANK[f.level] === 3 ? 'F' : 'W') + '">' + f.level + '</span> ' + esc(f.text) + '</li>').join('') || '<li>Nothing found.</li>') + '</ul>';
   if (state.mods) h += '<h2>Mods & versions (' + state.mods.length + ')</h2><ul>' + state.mods.map((m) => '<li><b>' + m.Verdict + '</b> ' + esc(m.Path) + '<br>' + arr(m.Reasons).map(esc).join('<br>') + '</li>').join('') + '</ul>';
   for (const [pid, fs] of Object.entries(state.procChecks)) h += '<h2>Process ' + pid + '</h2><ul>' + fs.map((f) => '<li><b>' + f.Level + '</b> ' + esc(f.Text) + '</li>').join('') + '</ul>';
-  for (const [k, title] of [['system', 'System'], ['inject', 'How code gets in'], ['bypass', 'Bypass checks'], ['services', 'Services']])
+  for (const [k, title] of [['system', 'System'], ['inject', 'How code gets in'], ['bypass', 'Bypass checks'], ['services', 'Services'], ['fullpc', 'Full PC check']])
     if (state[k]) h += '<h2>' + title + '</h2><ul>' + state[k].map((f) => '<li><b>' + f.Level + '</b> [' + esc(f.Area) + '] ' + esc(f.Text) + '</li>').join('') + '</ul>';
   const tl = timelineEntries(false);
   if (tl.length) h += '<h2>Timeline</h2><ul>' + tl.map((e) => '<li><b>' + esc(e.day + ' ' + e.time) + '</b> <span class="' + (RANK[e.level] === 3 ? 'F' : 'W') + '">' + e.level + '</span> [' + esc(e.area) + '] ' + esc(e.text) + '</li>').join('') + '</ul>';

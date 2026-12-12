@@ -22,6 +22,7 @@ param(
     [switch]$CliSystem,
     [switch]$CliBypass,
     [switch]$CliServices,
+    [switch]$CliFullPC,
     [switch]$CliInject,
     [switch]$CliAll,
     [switch]$NoOpen,
@@ -1811,6 +1812,122 @@ function Test-Services {
     $out
 }
 
+# =====================================================================
+#  Full PC check: walks every drive (takes a few minutes)
+# =====================================================================
+if (-not ('CsWalk' -as [type])) {
+    Add-Type @'
+using System;
+using System.IO;
+using System.Collections.Generic;
+using System.Text.RegularExpressions;
+public static class CsWalk {
+    public static int Dirs, Files, Denied;
+    // Walks the roots without following links. Returns files and folders whose name matches nameRx
+    // (name lower case, spaces _ . - removed) and, separately, every jar.
+    public static void Walk(string[] roots, string skipRx, string nameRx, string extRx, int maxHits, int maxJars,
+                            List<string> fileHits, List<string> dirHits, List<string> jars) {
+        Dirs = 0; Files = 0; Denied = 0;
+        var skip = new Regex(skipRx, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        var name = new Regex(nameRx, RegexOptions.Compiled);
+        var ext = new Regex(extRx, RegexOptions.IgnoreCase | RegexOptions.Compiled);
+        var flatRx = new Regex(@"[\s_.\-]", RegexOptions.Compiled);
+        var stack = new Stack<string>(roots);
+        while (stack.Count > 0) {
+            string dir = stack.Pop();
+            Dirs++;
+            try {
+                foreach (var d in new DirectoryInfo(dir).EnumerateDirectories()) {
+                    if ((d.Attributes & FileAttributes.ReparsePoint) != 0) continue;
+                    if (skip.IsMatch(d.FullName + "\\")) continue;
+                    if (dirHits.Count < maxHits && name.IsMatch(flatRx.Replace(d.Name.ToLowerInvariant(), ""))) dirHits.Add(d.FullName);
+                    stack.Push(d.FullName);
+                }
+                foreach (var f in new DirectoryInfo(dir).EnumerateFiles()) {
+                    Files++;
+                    string n = f.Name;
+                    if (n.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) { if (jars.Count < maxJars && f.Length < 64L * 1024 * 1024) jars.Add(f.FullName); }
+                    if (fileHits.Count < maxHits && ext.IsMatch(n) && name.IsMatch(flatRx.Replace(n.ToLowerInvariant(), ""))) fileHits.Add(f.FullName);
+                }
+            } catch { Denied++; }
+        }
+    }
+}
+'@
+}
+
+function Test-FullPC {
+    $out = New-Object System.Collections.Generic.List[object]
+    $add = { param($level, $area, $text) $out.Add([pscustomobject]@{ Level = $level; Area = $area; Text = $text }) }
+    $sw = [Diagnostics.Stopwatch]::StartNew()
+
+    # every local and USB drive
+    $roots = @(Get-CimInstance Win32_LogicalDisk -Filter 'DriveType=2 OR DriveType=3' -ErrorAction SilentlyContinue | ForEach-Object { $_.DeviceID + '\' } | Where-Object { Test-Path -LiteralPath $_ })
+    if (-not $roots) { $roots = @("$env:SystemDrive\") }
+    # Windows itself, update / restore stores and package caches are skipped (huge and never hold a dropped cheat)
+    $skip = '^[A-Z]:\\(Windows\\(WinSxS|servicing|Installer|assembly|Microsoft\.NET|System32\\DriverStore|SoftwareDistribution|Fonts|IME|Speech|Logs)|System Volume Information|\$WinREAgent|\$SysReset|Recovery|Windows\.old)\\|\\node_modules\\|\\\.git\\objects\\|\\WindowsApps\\|\\\.nuget\\packages\\|\\target\\(debug|release)\\|\\\.?cargo\\registry\\|\\\.rustup\\|\\site-packages\\|\\Lib\\encodings\\|\\share\\doc\\|\\Temp\\claude\\'
+    $words = @(@($Script:Tools.Values | ForEach-Object { $_ }) + $Script:Clients | ForEach-Object { ([string]$_).ToLowerInvariant() -replace '[\s_.-]', '' } | Where-Object { $_.Length -ge 3 -and $_ -notin 'macro', 'ahk' } | Select-Object -Unique)
+    # (macro / ahk name every programming macro folder on a PC; click scripts are checked in section 3)
+    $nameRx = ($words | ForEach-Object { [regex]::Escape($_) }) -join '|'
+    $extRx = '\.(exe|jar|dll|ahk|bat|cmd|zip|rar|7z|msi|lua|vbs|ps1|py|disabled)$'
+
+    $fileHits = New-Object 'System.Collections.Generic.List[string]'
+    $dirHits = New-Object 'System.Collections.Generic.List[string]'
+    $jars = New-Object 'System.Collections.Generic.List[string]'
+    [CsWalk]::Walk([string[]]$roots, $skip, $nameRx, $extRx, 400, 4000, $fileHits, $dirHits, $jars)
+    $walkTime = $sw.Elapsed.TotalSeconds
+
+    # installed software is less interesting than something dropped in a user folder
+    $installed = '(?i)^[A-Z]:\\(Program Files|ProgramData|Windows)\\|^[A-Z]:\\Program Files \(x86\)\\'
+    $nHit = 0
+    foreach ($p in $fileHits) {
+        $leaf = [IO.Path]::GetFileName($p)
+        $hit = Get-ToolLevel $leaf
+        if (-not $hit) { continue }
+        $item = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+        $when = if ($item) { $item.LastWriteTime.ToString('yyyy-MM-dd HH:mm') } else { '?' }
+        $lvl = if ($hit[0] -eq 'FLAGGED' -and $leaf -match '(?i)\.(exe|jar|dll|ahk)$' -and $p -notmatch $installed) { 'FLAGGED' } elseif ($p -match $installed) { 'INFO' } else { 'WARNING' }
+        if (++$nHit -gt 150) { continue }
+        & $add $lvl 'Files' ("{0}  matches '{1}', changed {2}" -f $p, $hit[1], $when)
+    }
+    if ($nHit -gt 150) { & $add 'WARNING' 'Files' ("{0} more files match a cheat / tool name; only the first 150 are listed." -f ($nHit - 150)) }
+    $nDir = 0
+    foreach ($p in $dirHits) {
+        $hit = Get-ToolLevel ([IO.Path]::GetFileName($p))
+        if (-not $hit) { continue }
+        if (++$nDir -gt 60) { continue }
+        $lvl = if ($p -match $installed) { 'INFO' } else { 'WARNING' }
+        $when = try { (Get-Item -LiteralPath $p -Force).LastWriteTime.ToString('yyyy-MM-dd HH:mm') } catch { '?' }
+        & $add $lvl 'Folders' ("{0}  folder name matches '{1}', changed {2}" -f $p, $hit[1], $when)
+    }
+
+    # every jar on the PC is opened and searched like a mod (library caches skipped: thousands of normal jars)
+    # Lunar's own files: its client / loader jars and the hashed copies in "dependencies" (section 1 checks those against Modrinth)
+    $libs = '(?i)\\\.lunarclient\\(offline|jre|licenses)\\|\\\.ichor\\|\\dependencies\\[^\\]+-[0-9a-f]{16}\.jar$|\\(libraries|\.gradle\\caches|\.m2\\repository|jdk[^\\]*|jre[^\\]*|java\\[^\\]+\\lib|JetBrains|Android\\Sdk|eclipse|plugins)\\'
+    $toScan = [string[]]@($jars | Where-Object { $_ -notmatch $libs })
+    $nJarFlag = 0
+    if ($toScan.Count) {
+        [JarScanner]::StrongNames = [string[]]$Script:StrongModules
+        $scans = [JarScanner]::ScanMany($toScan, $Script:Clients, $Script:Modules, $Script:Inject, $Script:Obfuscators)
+        # official Modrinth files (only the hash is sent) are verified, like in section 1
+        $mr = try { Get-ModrinthInfo @($scans | ForEach-Object { $_.Sha1 }) } catch { @{} }
+        if (-not $mr) { $mr = @{} }
+        for ($i = 0; $i -lt $toScan.Count; $i++) { $m = $mr[[string]$scans[$i].Sha1]; if ($m -and $scans[$i].NestedMods.Count) { Add-OfficialNested $scans[$i] ('{0} {1} (Modrinth)' -f $m.Title, $m.Version) } }
+        for ($i = 0; $i -lt $toScan.Count; $i++) {
+            $r = try { Test-ModJar $toScan[$i] $scans[$i] $mr[[string]$scans[$i].Sha1] $null } catch { $null }
+            if (-not $r -or $r.Verdict -eq 'CLEAN') { continue }
+            $nJarFlag++
+            $lvl = if ($r.Verdict -eq 'FLAGGED') { 'FLAGGED' } else { 'WARNING' }
+            $why = (@($r.Reasons) | Select-Object -First 2) -join ' '
+            & $add $lvl 'Jars' ('{0} ({1}, changed {2}): {3}' -f $r.Path, $r.Verdict, $r.Changed, $why)
+        }
+    }
+
+    & $add 'INFO' 'Full PC check' ('Searched {0}: {1:n0} folders, {2:n0} files in {3:n0} s ({4:n0} folders could not be opened{5}). Opened {6:n0} jars (of {7:n0} found; library caches skipped), {8} flagged or suspicious. Total {9:n0} s.' -f ($roots -join ' '), [CsWalk]::Dirs, [CsWalk]::Files, $walkTime, [CsWalk]::Denied, $(if (([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) { '' } else { ' - run as admin to see more' }), $toScan.Count, $jars.Count, $nJarFlag, $sw.Elapsed.TotalSeconds)
+    if (-not ($out | Where-Object { $_.Level -in 'FLAGGED', 'WARNING' })) { & $add 'CLEAN' 'Full PC check' 'No cheat files, folders or jars found on the whole PC.' }
+    return , $out
+}
+
 function Test-Bypass {
     $out = New-Object System.Collections.Generic.List[object]
     $add = { param($level, $area, $text) $out.Add([pscustomobject]@{ Level = $level; Area = $area; Text = $text }) }
@@ -2911,6 +3028,10 @@ if ($CliInject) {
     foreach ($f in (Test-Injection)) { '{0,-8} {1,-14} {2}' -f $f.Level, $f.Area, $f.Text }
     return
 }
+if ($CliFullPC) {
+    foreach ($f in (Test-FullPC)) { '{0,-8} {1,-14} {2}' -f $f.Level, $f.Area, $f.Text }
+    return
+}
 if ($CliServices) {
     foreach ($f in (Test-Services)) { '{0,-8} {1,-16} {2}' -f $f.Level, $f.Area, $f.Text }
     return
@@ -2967,6 +3088,7 @@ function Invoke-Api([string]$Method, [string]$Path, [string]$Body) {
         '/api/proc' { return @(Test-JavaProcess ([int]$q.pid) ([bool]$q.deep)) }
         '/api/system' { return @(Test-System) }
         '/api/services' { return @(Test-Services) }
+        '/api/fullpc' { return @(Test-FullPC) }
         '/api/bypass' { return @(Test-Bypass) }
         '/api/inject' { return @(Test-Injection) }
         '/api/elevate' {
