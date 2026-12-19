@@ -80,6 +80,29 @@
   table.svc .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: var(--ok); }
   table.svc tr.WARNING .dot { background: var(--warn); } table.svc tr.FLAGGED .dot { background: var(--bad); } table.svc tr.INFO .dot { background: var(--sub); }
   table.svc tr.WARNING td { background: rgba(242, 212, 121, 0.06); } table.svc tr.FLAGGED td { background: rgba(255, 107, 129, 0.08); }
+  [hidden] { display: none !important; }
+  .bar { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; align-items: center; }
+  .pick { padding: 6px 11px; font-size: 13px; font-weight: 600; background: transparent; color: var(--text); border: 1px solid var(--line); }
+  .pick i { font-style: normal; color: var(--sub); margin-left: 4px; font-variant-numeric: tabular-nums; }
+  .pick.on { background: rgba(108, 160, 255, 0.22); border-color: var(--accent); }
+  .pick:focus-visible, .res summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .resgrid { display: grid; grid-template-columns: 170px minmax(0, 1fr); gap: 16px; }
+  .resgrid > .side { display: flex; flex-direction: column; gap: 4px; align-self: start; margin-top: 10px; }
+  .side .pick { display: flex; justify-content: space-between; text-align: left; }
+  @media (max-width: 1100px) { .resgrid { grid-template-columns: minmax(0, 1fr); gap: 0; } .resgrid > .side { flex-direction: row; flex-wrap: wrap; } }
+  .res { border-top: 1px solid var(--line); font-size: 14px; }
+  .res summary { display: grid; grid-template-columns: 10px minmax(0, 1fr) 120px 42px 116px; gap: 10px; align-items: center; padding: 10px 4px; cursor: pointer; list-style: none; }
+  .res summary::-webkit-details-marker { display: none; }
+  .res summary:hover { background: rgba(108, 160, 255, 0.07); }
+  .res b { overflow-wrap: anywhere; font-weight: 600; }
+  .res .kind { color: var(--sub); font-size: 13px; } .res .num { color: var(--accent); font-weight: 700; text-align: right; }
+  .res .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--sub); }
+  .res .pill { justify-self: start; padding: 2px 9px; border-radius: 999px; font-size: 12px; font-weight: 700; color: var(--sub); border: 1px solid var(--line); }
+  .res.confirmed .dot, .res.suspicious .dot { background: var(--bad); } .res.review .dot { background: var(--warn); }
+  .res.confirmed .pill { color: #2a0710; background: var(--bad); border-color: var(--bad); } .res.suspicious .pill { color: var(--bad); border-color: var(--bad); } .res.review .pill { color: var(--warn); border-color: rgba(242, 212, 121, 0.5); }
+  .res ul { margin: 0 0 12px; padding-left: 34px; color: var(--sub); font-size: 13px; overflow-wrap: anywhere; }
+  .wrap > div { min-width: 0; } .card ul, .card li { overflow-wrap: anywhere; }
+  .scroll { overflow-x: auto; } .mono { font-family: Consolas, monospace; font-size: 12px; overflow-wrap: anywhere; }
   footer { color: var(--sub); font-size: 12px; text-align: center; grid-column: 1 / -1; }
 </style>
 </head>
@@ -108,7 +131,9 @@
       <a href="#s-byp">5 · Bypass checks</a>
       <a href="#s-svc">6 · Services</a>
       <a href="#s-full">7 · Full PC check</a>
-      <a href="#s-time">8 · Timeline</a>
+      <a href="#s-deep">8 · Deep check</a>
+      <a href="#s-res">9 · Results</a>
+      <a href="#s-time">10 · Timeline</a>
     </nav>
   </aside>
 
@@ -196,8 +221,40 @@
       <div id="fullOut"></div>
     </section>
 
+    <section id="s-deep">
+      <h2>8 · Deep check</h2>
+      <p class="hint">In the running game: programs that can write into it, native libraries without a signature, game functions that jump into another program, and hidden DLLs in memory. In Windows: cheat names in Amcache (admin), unsigned files run as administrator, scheduled tasks that run scripts, and PowerShell commands that download and run code.</p>
+      <div class="row">
+        <button id="deepBtn">Run deep check</button>
+        <label class="inline"><input type="checkbox" id="onlyBadDeep"> only show warnings</label>
+      </div>
+      <div id="deepOut"></div>
+    </section>
+
+    <section id="s-res">
+      <h2>9 · Results</h2>
+      <p class="hint">Everything from all checks in one place, most important first. Click a row for the details. “Confirmed” means a known cheat client was recognised by its content, not only by a name. “Before this session” means it happened before the game (or the PC) was started.</p>
+      <div id="resClients"></div>
+      <div class="bar" id="resTabs"></div>
+      <div class="row"><button class="small" id="resLoad" hidden>Load</button></div>
+      <div data-panel="all" class="resgrid">
+        <div class="side" id="resCats"></div>
+        <div>
+          <div class="bar" id="resStatus"></div>
+          <div class="row"><input id="resQ" type="text" placeholder="Search the results" aria-label="Search the results"><button class="ghost small" id="resCopy">Copy all</button></div>
+          <div id="resList" style="margin-top:10px"></div>
+        </div>
+      </div>
+      <div data-panel="accounts" hidden><p class="hint">Only names and ids are read, never login data. Names from game logs also show accounts that were removed from the launcher.</p><div id="resAccounts"></div></div>
+      <div data-panel="mods" hidden><div class="row"><input id="modQ" type="text" placeholder="Search the mods" aria-label="Search the mods"></div><div id="resMods" style="margin-top:10px"></div></div>
+      <div data-panel="system" hidden><div id="resSystem"></div></div>
+      <div data-panel="activity" hidden><div class="row"><input id="actQ" type="text" placeholder="Search program, path or time" aria-label="Search the activity"></div><div class="bar" id="actSrc"></div><div id="resActivity"></div></div>
+      <div data-panel="evidence" hidden><p class="hint">Fingerprints of the flagged files. Look up the SHA-256 or keep it as proof of which file it was.</p><div id="resEvidence"></div></div>
+      <div data-panel="info" hidden><div id="resInfo"></div></div>
+    </section>
+
     <section id="s-time">
-      <h2>8 · Timeline</h2>
+      <h2>10 · Timeline</h2>
       <p class="hint">Everything that was found, sorted by time: when a cheat was downloaded, opened, enabled, when protection was switched off and when traces were deleted. It fills in by itself after each scan. Ask about the order: a cheat used first and a bypass right after it tells the story.</p>
       <div class="row">
         <label class="inline"><input type="checkbox" id="timeInfo"> also show info entries with a time</label>
@@ -214,7 +271,7 @@ const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const arr = (x) => (x == null ? [] : Array.isArray(x) ? x : [x]);
 const RANK = { FLAGGED: 3, ERROR: 3, SUSPICIOUS: 2, WARNING: 2, CLEAN: 1, INFO: 0 };
-const state = { mods: null, folders: [], procChecks: {}, system: null, inject: null, bypass: null, services: null, fullpc: null };
+const state = { mods: null, folders: [], procChecks: {}, system: null, inject: null, bypass: null, services: null, fullpc: null, deep: null };
 
 async function api(path, body) {
   const r = await fetch(path, { method: body ? 'POST' : 'GET', headers: { 'X-Token': T, 'Content-Type': 'application/json' }, body: body ? JSON.stringify(body) : undefined });
@@ -230,11 +287,11 @@ function allFindings() {
     list.push({ level: m.Verdict, text: m.Name + ': ' + (rs.find((x) => !/^Minecraft game jar/.test(x)) || rs[0]) });
   }
   for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) if (RANK[f.Level] >= 2) list.push({ level: f.Level, text: 'PID ' + pid + ': ' + f.Text });
-  for (const k of ['system', 'inject', 'bypass', 'services', 'fullpc']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2 && f.Area !== 'Service status') list.push({ level: f.Level, text: f.Area + ': ' + f.Text });
+  for (const k of ['system', 'inject', 'bypass', 'services', 'fullpc', 'deep']) for (const f of arr(state[k])) if (RANK[f.Level] >= 2 && f.Area !== 'Service status') list.push({ level: f.Level, text: f.Area + ': ' + f.Text });
   return list.sort((a, b) => RANK[b.level] - RANK[a.level]);
 }
 function updateScore() {
-  const any = state.mods || Object.keys(state.procChecks).length || state.system || state.inject || state.bypass || state.services || state.fullpc;
+  const any = state.mods || Object.keys(state.procChecks).length || state.system || state.inject || state.bypass || state.services || state.fullpc || state.deep;
   const list = allFindings();
   const flagged = list.filter((f) => RANK[f.level] === 3).length, warn = list.filter((f) => RANK[f.level] === 2).length;
   const ring = $('ring');
@@ -247,9 +304,10 @@ function updateScore() {
   $('scoreSub').textContent = flagged + ' flagged · ' + warn + ' to check';
   $('tips').innerHTML = list.slice(0, 6).map((f) => '<li class="' + f.level + '">' + esc(f.text) + '</li>').join('') || '<li class="CLEAN">Nothing found in what was scanned.</li>';
   renderTimeline();
+  renderResults();
 }
 
-// ======================= 8. timeline: every finding with a time, oldest first
+// ======================= 10. timeline: every finding with a time, oldest first
 const TIME_RX = /(\d{4}-\d{2}-\d{2})(?:[ T](\d{2}:\d{2}))?/;
 function timelineEntries(withInfo) {
   const out = [], seen = new Set();
@@ -267,7 +325,7 @@ function timelineEntries(withInfo) {
     push(m.Verdict === 'SUSPICIOUS' ? 'WARNING' : m.Verdict, 'Mod file changed', m.Path + ': ' + (rs.find((x) => !/^Minecraft game jar/.test(x)) || rs[0]), m.Changed);
   }
   for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) if (RANK[f.Level] >= 2 || withInfo) push(f.Level, 'PID ' + pid, f.Text);
-  for (const k of ['system', 'inject', 'bypass', 'services', 'fullpc']) for (const f of arr(state[k])) if (f.Area !== 'Service status' && (RANK[f.Level] >= 2 || (withInfo && f.Level === 'INFO'))) push(f.Level, f.Area, f.Text);
+  for (const k of ['system', 'inject', 'bypass', 'services', 'fullpc', 'deep']) for (const f of arr(state[k])) if (f.Area !== 'Service status' && (RANK[f.Level] >= 2 || (withInfo && f.Level === 'INFO'))) push(f.Level, f.Area, f.Text);
   return out.sort((a, b) => (a.day + a.time).localeCompare(b.day + b.time));
 }
 function renderTimeline() {
@@ -395,6 +453,7 @@ function findingSection(key, route, btn, out, only, busyText) {
 }
 const runInject = findingSection('inject', '/api/inject', 'injBtn', 'injOut', 'onlyBadInj', 'Checking Java options, launcher settings, version files, Java installations and Windows DLL tricks …');
 const runFull = findingSection('fullpc', '/api/fullpc', 'fullBtn', 'fullOut', 'onlyBadFull', 'Searching every drive and opening every jar … this takes about a minute, keep the window open.');
+const runDeep = findingSection('deep', '/api/deep', 'deepBtn', 'deepOut', 'onlyBadDeep', 'Checking the running game, administrator programs, tasks and commands …');
 const runBypass = findingSection('bypass', '/api/bypass', 'bypBtn', 'bypOut', 'onlyBadByp', 'Checking services, event logs, file journal, program traces, command history, hidden jars and logs (about 20 s) …');
 
 // ======================= 6. services: status table + findings
@@ -417,6 +476,171 @@ async function runServices() {
 $('svcBtn').onclick = runServices;
 $('onlyBadSvc').onchange = (e) => { const l = $('svcTable'); if (l) l.classList.toggle('only-bad', e.target.checked); };
 
+// ======================= 9. results: every finding in one list, with categories, filters and search
+const STATUS = { confirmed: 'Confirmed', suspicious: 'Suspicious', review: 'Needs review', before: 'Before this session', info: 'Informational' };
+const CATS = { minecraft: 'Minecraft', memory: 'Game memory', strings: 'Strings', exec: 'Execution history', journal: 'Journal & deleted', files: 'Files', web: 'Web & downloads', windows: 'Windows' };
+const AREA_CAT = [
+  ['memory', /^(Attached programs|JNI libraries|Hooks|Game memory)$/],
+  ['exec', /^(Ran recently|Program traces|PCA launch list|Prefetch|Jump lists|Recent files|Amcache|Running|Crash logs|Folder history|File dialogs)$/],
+  ['journal', /^(File journal|Recycle bin|Hidden streams)$/],
+  ['web', /^(Web sites|Browser downloads)$/],
+  ['files', /^(Files|Folders|Jars|Full PC check|Downloads|Desktop|Documents|Temp|AppData|Click scripts|USB drives|Hidden files|Linked folders)$/],
+  ['minecraft', /^(Cheat configs|Loose jars|Minecraft logs|Mod history|Java options|Java runtime|Java programs|Launcher|Versions|Mod load path)$/]
+];
+const ui = { tab: 'all', cat: 'all', status: 'all', q: '', actQ: '', actSrc: 'all', actN: 200, modQ: '' };
+const extra = { accounts: null, activity: null, info: null, evidence: null, evKey: '' };
+
+function clientOf(t) {
+  const m = /Known cheat client: (.+?)(?= [A-Z]|$)/.exec(t) || /matches '?cheat client '?([^']+)'/.exec(t) || /Cheat client in the start command: (.+)$/.exec(t) || /Started version is a cheat client: (.+)$/.exec(t);
+  return m ? m[1].split(/,| \//)[0].trim() : '';
+}
+function makeItem(f, src) {
+  const text = f.Text, rank = RANK[f.Level] || 0, bad = rank >= 2, area = f.Area || '';
+  let cat = (AREA_CAT.find(([, rx]) => rx.test(area)) || ['windows'])[0], kind = f.Kind || '', tag = f.Tag || '', title = f.Title || '';
+  const client = bad ? clientOf(text) : '';
+  if (src === 'mods') { cat = 'minecraft'; kind = 'Mod file'; tag = 'On disk'; }
+  if (src === 'proc') { cat = /^(Found|File name) in game memory|in game memory/.test(text) ? 'strings' : 'minecraft'; kind = cat === 'strings' ? 'Process string' : 'Running game'; tag = cat === 'strings' ? 'Link unclear' : 'In game'; }
+  if (!kind) kind = { exec: 'Ran earlier', journal: 'File journal', files: 'File found', web: 'Web trace', minecraft: 'Game folder', windows: 'Windows artifacts' }[cat] || 'Trace';
+  if (!tag && bad) tag = /\bGONE\b|^Deleted/.test(text) || area === 'Recycle bin' ? 'Deleted' : cat === 'files' || area === 'Cheat configs' || area === 'Loose jars' ? 'On disk' : cat === 'exec' ? 'Ran earlier' : 'Needs review';
+  if (!title) {
+    const w = /Found in game memory: '([^']+)'/.exec(text), n = /matches '([^']+)'/.exec(text);
+    title = client ? 'Cheat client: ' + client : w ? 'Word "' + w[1] + '" in game memory' : /^File name in game memory/.test(text) ? 'File name with a cheat word in game memory'
+      : !bad ? (src === 'proc' ? 'Running game' : area || 'Info') : n ? 'Name contains "' + n[1] + '" (' + area + ')' : /GONE now/.test(text) ? 'Program ran and was deleted'
+      : src === 'mods' ? f.ModName : (area ? area + ': ' : '') + text.replace(/[A-Z]:\\\S+/g, '…').replace(/ (?:at|on) \d{4}-\d\d-\d\d.*$/, '').split(/[.:(]\s/)[0].slice(0, 80);
+  }
+  const tm = TIME_RX.exec(text), when = tm && tm[2] ? tm[1] + ' ' + tm[2] : '', start = extra.info && (extra.info.GameStart || extra.info.Boot);
+  let status = !bad ? 'info' : client && rank === 3 && (src === 'mods' || src === 'proc' || area === 'Jars') ? 'confirmed' : rank === 3 ? 'suspicious' : 'review';
+  if ((status === 'suspicious' || status === 'review') && (cat === 'exec' || cat === 'journal') && when && start && when < start) status = 'before';
+  return { status, cat, kind, tag, title, text, client, area, level: f.Level };
+}
+function allItems() {
+  const l = [];
+  for (const m of arr(state.mods)) if (m.Verdict !== 'CLEAN') l.push(makeItem({ Level: m.Verdict, Text: arr(m.Reasons).join(' ') + '  File: ' + m.Path + (m.Changed ? ', changed ' + m.Changed : ''), ModName: m.Name }, 'mods'));
+  for (const [pid, fs] of Object.entries(state.procChecks)) for (const f of fs) l.push(makeItem({ ...f, Text: f.Text + '  [PID ' + pid + ']' }, 'proc'));
+  for (const k of ['deep', 'system', 'inject', 'bypass', 'services', 'fullpc']) for (const f of arr(state[k])) if (f.Area !== 'Service status') l.push(makeItem(f, k));
+  return l;
+}
+function groupItems(items) {
+  const g = new Map();
+  for (const i of items) { const k = [i.status, i.title, i.tag, i.cat].join('|'); if (!g.has(k)) g.set(k, { ...i, texts: [] }); const x = g.get(k); if (!x.texts.includes(i.text)) x.texts.push(i.text); }
+  const o = Object.keys(STATUS);
+  return [...g.values()].sort((a, b) => o.indexOf(a.status) - o.indexOf(b.status) || a.title.localeCompare(b.title));
+}
+const resRow = (g) => '<details class="res ' + g.status + '"><summary><span class="dot"></span><b>' + esc(g.title) + '</b><span class="kind">' + esc(g.kind) + '</span><span class="num">' + (g.texts.length > 1 ? '×' + g.texts.length : '') + '</span><span class="pill">' + esc(g.tag || STATUS[g.status]) + '</span></summary><ul>' + g.texts.map((t) => '<li>' + esc(t) + '</li>').join('') + '</ul></details>';
+const pick = (group, key, label, n, on) => '<button class="pick' + (on ? ' on' : '') + '" data-' + group + '="' + key + '" aria-pressed="' + on + '">' + esc(label) + (n == null ? '' : ' <i>' + n.toLocaleString('en-US') + '</i>') + '</button>';
+const note = (t) => '<div class="status muted">' + t + '</div>';
+
+function shownGroups() {
+  const q = ui.q.toLowerCase();
+  return groupItems(allItems().filter((i) => (ui.cat === 'all' || i.cat === ui.cat) && (ui.status === 'all' || i.status === ui.status) && (!q || (i.title + ' ' + i.text + ' ' + i.kind + ' ' + i.area).toLowerCase().includes(q))));
+}
+function evidencePaths() {
+  const s = new Set();
+  for (const m of arr(state.mods)) if (m.Verdict === 'FLAGGED') s.add(m.Path);
+  for (const i of allItems()) if (i.level === 'FLAGGED') for (const m of i.text.matchAll(/[A-Z]:\\[^"<>|*?\r\n]+?\.(?:jar|exe|dll|ahk|zip|rar|7z)(?![\w.])/gi)) s.add(m[0]);
+  return [...new Map([...s].map((p) => [p.toLowerCase(), p])).values()].slice(0, 40);
+}
+function renderResults() {
+  const items = allItems(), groups = groupItems(items), sys = items.filter((i) => i.cat !== 'minecraft' && i.cat !== 'strings' && i.cat !== 'memory');
+  const clients = new Map();
+  for (const i of items) if (i.client) { const c = clients.get(i.client) || { n: 0, tags: new Set(), texts: [] }; c.n++; c.tags.add(i.tag); c.texts.push(i.text); clients.set(i.client, c); }
+  $('resClients').innerHTML = clients.size ? '<h3>Cheat clients found</h3>' + [...clients].map(([n, c]) => resRow({ status: 'confirmed', title: n, kind: c.n + ' trace(s)', tag: [...c.tags].join(' · '), texts: c.texts })).join('') : '';
+  const tabs = [['all', 'All results', groups.length], ['accounts', 'Accounts', extra.accounts && extra.accounts.length], ['mods', 'Mods', state.mods && state.mods.length], ['system', 'System traces', sys.length], ['activity', 'Activity', extra.activity && extra.activity.total], ['evidence', 'Evidence', evidencePaths().length], ['info', 'Info', null]];
+  $('resTabs').innerHTML = tabs.map(([k, l, n]) => pick('tab', k, l, n, ui.tab === k)).join('');
+  for (const p of document.querySelectorAll('#s-res [data-panel]')) p.hidden = p.dataset.panel !== ui.tab;
+  if (ui.tab === 'all') renderAll(items);
+  if (ui.tab === 'mods') renderMods();
+  if (ui.tab === 'system') $('resSystem').innerHTML = sys.length ? groupItems(sys).map(resRow).join('') : note('Run the system, bypass or full PC check first.');
+  if (ui.tab === 'accounts') renderAccounts();
+  if (ui.tab === 'activity') renderActivity();
+  if (ui.tab === 'evidence') renderEvidence();
+  if (ui.tab === 'info') renderInfo();
+}
+function renderAll(items) {
+  const count = (fn) => groupItems(items.filter(fn)).length;
+  $('resCats').innerHTML = pick('cat', 'all', 'All', count(() => true), ui.cat === 'all') + Object.entries(CATS).map(([k, l]) => [k, l, count((i) => i.cat === k)]).filter((x) => x[2]).map(([k, l, n]) => pick('cat', k, l, n, ui.cat === k)).join('');
+  const inCat = (i) => ui.cat === 'all' || i.cat === ui.cat;
+  $('resStatus').innerHTML = pick('status', 'all', 'All', count(inCat), ui.status === 'all') + Object.entries(STATUS).map(([k, l]) => pick('status', k, l, count((i) => inCat(i) && i.status === k), ui.status === k)).join('');
+  const g = shownGroups();
+  $('resList').innerHTML = g.length ? g.map(resRow).join('') : note(items.length ? 'Nothing matches this filter.' : 'Run a scan first.');
+}
+function renderMods() {
+  const q = ui.modQ.toLowerCase(), l = arr(state.mods).filter((m) => !q || (m.Name + ' ' + m.Path).toLowerCase().includes(q));
+  $('resMods').innerHTML = !state.mods ? note('Run “Scan mods” first.') : l.map((m) => resRow({ status: m.Verdict === 'FLAGGED' ? 'confirmed' : m.Verdict === 'SUSPICIOUS' ? 'review' : 'info', title: m.Name, kind: m.Verified ? 'Official file' : 'Not verified', tag: m.Verdict, texts: [m.Path + (m.Changed ? ', changed ' + m.Changed : ''), ...arr(m.Reasons)] })).join('') || note('Nothing matches.');
+}
+async function need(key, route, box, busy, body) {
+  if (extra[key]) return extra[key];
+  $(box).innerHTML = '<div class="status muted"><span class="spin"></span>' + busy + '</div>';
+  const r = await api(route, body); if (r && r.error) { $(box).innerHTML = note('Error: ' + esc(r.error)); throw new Error(r.error); }
+  extra[key] = key === 'accounts' || key === 'evidence' ? arr(r) : r;
+  return extra[key];
+}
+const table = (head, rows) => '<div class="scroll"><table class="svc"><tr>' + head.map((h) => '<th>' + h + '</th>').join('') + '</tr>' + rows.join('') + '</table></div>';
+function renderAccounts() {
+  if (!extra.accounts) { $('resAccounts').innerHTML = note('Press “Load” to read the account names on this PC.'); return; }
+  $('resAccounts').innerHTML = extra.accounts.length ? table(['Name', 'Found in', 'Last seen', 'Id'], extra.accounts.map((a) => '<tr><td>' + esc(a.Name) + '</td><td>' + esc(arr(a.Sources).join(', ')) + '</td><td class="when">' + esc(a.Last) + '</td><td class="mono">' + esc(a.Id || 'only in logs') + '</td></tr>')) : note('No Minecraft accounts found.');
+}
+function renderActivity() {
+  const a = extra.activity, box = $('resActivity');
+  if (!a) { box.innerHTML = note('Press “Load” to list every program start Windows remembers.'); return; }
+  const rows = arr(a.rows), src = [...new Set(rows.map((r) => r.Source))], q = ui.actQ.toLowerCase();
+  $('actSrc').innerHTML = pick('src', 'all', 'All', null, ui.actSrc === 'all') + src.map((s) => pick('src', s, s, rows.filter((r) => r.Source === s).length, ui.actSrc === s)).join('');
+  const l = rows.filter((r) => (ui.actSrc === 'all' || r.Source === ui.actSrc) && (!q || (r.Path + ' ' + r.Time).toLowerCase().includes(q)));
+  box.innerHTML = (a.admin ? '' : note('Without admin rights, BAM and Prefetch are missing here.')) + note(l.length.toLocaleString('en-US') + ' program starts') + table(['Time', 'Program', 'Source', 'Path'], l.slice(0, ui.actN).map((r) => '<tr><td class="when">' + esc(r.Time) + '</td><td>' + esc(r.Name) + '</td><td>' + esc(r.Source) + '</td><td class="mono">' + esc(r.Path) + '</td></tr>')) + (l.length > ui.actN ? '<button class="ghost small" id="actMore">Show more</button>' : '');
+  if ($('actMore')) $('actMore').onclick = () => { ui.actN += 500; renderActivity(); };
+}
+function renderEvidence() {
+  const paths = evidencePaths(), key = paths.join('|');
+  if (extra.evKey !== key) { extra.evidence = null; extra.evKey = key; }
+  if (!paths.length) { $('resEvidence').innerHTML = note('No flagged files yet.'); return; }
+  if (!extra.evidence) { $('resEvidence').innerHTML = note(paths.length + ' flagged file(s). Press “Load” to take their fingerprints.'); return; }
+  $('resEvidence').innerHTML = extra.evidence.map((e) => '<div class="card ' + (e.Exists ? 'FLAGGED' : '') + '" style="margin-top:10px"><b>' + esc(e.Path) + '</b>' + (e.Exists ? '<ul><li>SHA-256: <span class="mono">' + esc(e.Sha256 || 'folder') + '</span></li><li>Size: ' + Number(e.Size).toLocaleString('en-US') + ' bytes</li><li>Created ' + esc(e.Created) + ', changed ' + esc(e.Changed) + '</li><li>Signature: ' + esc(/^(UnknownError|NotSigned)$/.test(e.Signature) ? 'none' : e.Signature) + '</li>' + (e.From ? '<li>Downloaded from ' + esc(e.From) + '</li>' : '') + '</ul>' : '<ul><li>The file is gone.</li></ul>') + '</div>').join('');
+}
+function renderInfo() {
+  const i = extra.info; if (!i) { $('resInfo').innerHTML = note('Press “Load”.'); return; }
+  const rows = [['Scanned', i.Scanned], ['Administrator', i.Admin ? 'yes' : 'no – several traces are missing'], ['Windows', i.Windows], ['Windows installed', i.Installed], ['PC started', i.Boot], ['Game started', i.GameStart || 'not running'], ['PC / user', i.PC + ' / ' + i.User], ['Model', i.Model], ['Memory', i.Memory], ['Virtual machine', i.VirtualMachine ? 'YES' : 'no'], ['Time zone', i.TimeZone]];
+  $('resInfo').innerHTML = table(['Detail', 'Value'], rows.map(([a, b]) => '<tr><td>' + esc(a) + '</td><td>' + esc(b) + '</td></tr>'));
+}
+async function loadTab() {
+  const b = $('resLoad'); b.disabled = true;
+  try {
+    if (ui.tab === 'accounts') { extra.accounts = null; await need('accounts', '/api/accounts', 'resAccounts', 'Reading launcher files and game logs …'); }
+    if (ui.tab === 'activity') { extra.activity = null; await need('activity', '/api/activity', 'resActivity', 'Reading program starts …'); }
+    if (ui.tab === 'info') { extra.info = null; await need('info', '/api/pcinfo', 'resInfo', 'Reading PC details …'); }
+    if (ui.tab === 'evidence') { const paths = evidencePaths(); if (paths.length) { extra.evidence = null; extra.evKey = paths.join('|'); await need('evidence', '/api/evidence', 'resEvidence', 'Taking fingerprints …', { paths }); } }
+    renderResults();
+  } finally { b.disabled = false; }
+}
+async function loadExtras() {
+  extra.info = extra.accounts = extra.activity = extra.evidence = null;
+  await need('info', '/api/pcinfo', 'resInfo', 'Reading PC details …');
+  await need('accounts', '/api/accounts', 'resAccounts', 'Reading launcher files and game logs …');
+  await need('activity', '/api/activity', 'resActivity', 'Reading program starts …');
+  const paths = evidencePaths(); extra.evKey = paths.join('|');
+  if (paths.length) await need('evidence', '/api/evidence', 'resEvidence', 'Taking fingerprints …', { paths });
+  renderResults();
+}
+$('s-res').addEventListener('click', (e) => {
+  const b = e.target.closest('.pick'); if (!b) return;
+  const d = b.dataset;
+  if (d.tab) { ui.tab = d.tab; $('resLoad').hidden = !['accounts', 'activity', 'evidence', 'info'].includes(d.tab); }
+  if (d.cat) { ui.cat = d.cat; ui.status = 'all'; }
+  if (d.status) ui.status = d.status;
+  if (d.src) { ui.actSrc = d.src; ui.actN = 200; }
+  renderResults();
+});
+$('resQ').oninput = (e) => { ui.q = e.target.value; renderResults(); };
+$('modQ').oninput = (e) => { ui.modQ = e.target.value; renderMods(); };
+$('actQ').oninput = (e) => { ui.actQ = e.target.value; ui.actN = 200; renderActivity(); };
+$('resLoad').onclick = loadTab;
+$('resCopy').onclick = async () => {
+  const t = shownGroups().map((g) => '[' + STATUS[g.status] + '] ' + g.title + ' (' + g.kind + ')\n' + g.texts.map((x) => '  - ' + x).join('\n')).join('\n');
+  try { await navigator.clipboard.writeText(t); $('resCopy').textContent = 'Copied'; } catch { $('resCopy').textContent = 'Copy blocked'; }
+  setTimeout(() => { $('resCopy').textContent = 'Copy all'; }, 1500);
+};
+renderResults();
+api('/api/pcinfo').then((i) => { if (!extra.info && i && !i.error) { extra.info = i; renderResults(); } }).catch(() => {});
+
 // ======================= everything, report, admin, quit
 $('all').onclick = async () => {
   $('all').disabled = true;
@@ -424,7 +648,9 @@ $('all').onclick = async () => {
   const step = async (fn, box) => { try { await fn(); } catch (e) { $(box).innerHTML = '<div class="status" style="color:var(--bad)">Error: ' + esc(e.message) + '</div>'; } };
   try {
     await step(scanMods, 'modsOut'); await step(() => findProcs(true), 'procsOut'); await step(runSystem, 'sysOut');
-    await step(runInject, 'injOut'); await step(runBypass, 'bypOut'); await step(runServices, 'svcOut');
+    await step(runInject, 'injOut'); await step(runBypass, 'bypOut'); await step(runServices, 'svcOut'); await step(runDeep, 'deepOut');
+    await step(loadExtras, 'resInfo');
+    $('s-res').scrollIntoView();
   } finally { $('all').disabled = false; }
 };
 $('report').onclick = () => {
@@ -435,8 +661,10 @@ $('report').onclick = () => {
   h += '<h2>Findings</h2><ul>' + (list.map((f) => '<li><span class="' + (RANK[f.level] === 3 ? 'F' : 'W') + '">' + f.level + '</span> ' + esc(f.text) + '</li>').join('') || '<li>Nothing found.</li>') + '</ul>';
   if (state.mods) h += '<h2>Mods & versions (' + state.mods.length + ')</h2><ul>' + state.mods.map((m) => '<li><b>' + m.Verdict + '</b> ' + esc(m.Path) + '<br>' + arr(m.Reasons).map(esc).join('<br>') + '</li>').join('') + '</ul>';
   for (const [pid, fs] of Object.entries(state.procChecks)) h += '<h2>Process ' + pid + '</h2><ul>' + fs.map((f) => '<li><b>' + f.Level + '</b> ' + esc(f.Text) + '</li>').join('') + '</ul>';
-  for (const [k, title] of [['system', 'System'], ['inject', 'How code gets in'], ['bypass', 'Bypass checks'], ['services', 'Services'], ['fullpc', 'Full PC check']])
+  for (const [k, title] of [['system', 'System'], ['inject', 'How code gets in'], ['bypass', 'Bypass checks'], ['services', 'Services'], ['fullpc', 'Full PC check'], ['deep', 'Deep check']])
     if (state[k]) h += '<h2>' + title + '</h2><ul>' + state[k].map((f) => '<li><b>' + f.Level + '</b> [' + esc(f.Area) + '] ' + esc(f.Text) + '</li>').join('') + '</ul>';
+  if (extra.accounts && extra.accounts.length) h += '<h2>Accounts</h2><ul>' + extra.accounts.map((a) => '<li><b>' + esc(a.Name) + '</b> ' + esc(arr(a.Sources).join(', ')) + ', last seen ' + esc(a.Last) + '</li>').join('') + '</ul>';
+  if (extra.evidence && extra.evidence.length) h += '<h2>Evidence</h2><ul>' + extra.evidence.map((e) => '<li>' + esc(e.Path) + (e.Exists ? '<br>SHA-256 ' + esc(e.Sha256) + ', ' + e.Size + ' bytes, changed ' + esc(e.Changed) : ' (gone)') + '</li>').join('') + '</ul>';
   const tl = timelineEntries(false);
   if (tl.length) h += '<h2>Timeline</h2><ul>' + tl.map((e) => '<li><b>' + esc(e.day + ' ' + e.time) + '</b> <span class="' + (RANK[e.level] === 3 ? 'F' : 'W') + '">' + e.level + '</span> [' + esc(e.area) + '] ' + esc(e.text) + '</li>').join('') + '</ul>';
   h += '<p><i>A flag is a hint for review, not proof.</i></p>';

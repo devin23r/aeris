@@ -23,6 +23,7 @@ param(
     [switch]$CliBypass,
     [switch]$CliServices,
     [switch]$CliFullPC,
+    [switch]$CliDeep,
     [switch]$CliInject,
     [switch]$CliAll,
     [switch]$NoOpen,
@@ -973,7 +974,7 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
     # ---- optional: search the game's memory for client strings
     if ($Deep) {
         # only words that never appear in vanilla Minecraft; "reach", "velocity" or "scaffold" are in the game itself
-        $sigs = $Script:Clients + @('killaura', 'aimassist', 'autoclicker', 'triggerbot', 'legitaura', 'chesstealer', 'cheststealer')
+        $sigs = $Script:Clients + @('killaura', 'aimassist', 'autoclicker', 'triggerbot', 'legitaura', 'chesstealer', 'cheststealer', 'aimbot', 'wallhack')
         $found = Search-ProcessMemory $ProcId $sigs
         if ($found -is [string]) { & $add 'WARNING' $found }
         else {
@@ -982,6 +983,7 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
                 $lvl = if ($k -in $Script:Clients) { 'FLAGGED' } else { 'WARNING' }
                 & $add $lvl ("Found in game memory: '{0}' ({1}x)" -f $k, $found.Hits[$k])
             }
+            foreach ($k in $found.Files.Keys) { & $add 'WARNING' ("File name in game memory: '{0}' ({1}x)" -f $k, $found.Files[$k]) }
             if (-not $found.Hits.Count) { & $add 'CLEAN' 'No cheat client strings found in the scanned memory.' }
         }
     }
@@ -992,7 +994,8 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
 function Search-ProcessMemory([int]$ProcId, [string[]]$Sigs) {
     $h = [CsMem]::OpenProcess(0x0410, $false, $ProcId)   # QUERY_INFORMATION | VM_READ
     if ($h -eq [IntPtr]::Zero) { return 'Could not open the game memory. Run this tool as administrator.' }
-    $found = @{}
+    $found = @{}; $files = @{}
+    $fileRx = New-Object regex '[\w\-. ]{0,60}(aimbot|wallhack|killaura|triggerbot|autoclicker|aimassist)[\w\-. ]{0,40}\.(exe|jar|dll|zip|rar|ahk)\b'
     $patterns = foreach ($s in $Sigs) {
         @{ Sig = $s; A = $s.ToLower(); U = $Latin1.GetString([Text.Encoding]::Unicode.GetBytes($s.ToLower())) }
     }
@@ -1018,6 +1021,7 @@ function Search-ProcessMemory([int]$ProcId, [string[]]$Sigs) {
                             while ($i -ge 0 -and $c -lt 100) { $c++; $i = $lower.IndexOf($p.U, $i + 1, [StringComparison]::Ordinal) }
                             if ($c) { $found[$p.Sig] = [int]$found[$p.Sig] + $c }
                         }
+                        foreach ($m in $fileRx.Matches($lower)) { $fn = $m.Value.Trim(); if ($files.Count -lt 40 -or $files.ContainsKey($fn)) { $files[$fn] = [int]$files[$fn] + 1 } }
                         $total += $read
                     }
                     $off += $len
@@ -1029,7 +1033,7 @@ function Search-ProcessMemory([int]$ProcId, [string[]]$Sigs) {
     } finally {
         [void][CsMem]::CloseHandle($h)
     }
-    return @{ Hits = $found; MB = [int]($total / 1MB) }
+    return @{ Hits = $found; Files = $files; MB = [int]($total / 1MB) }
 }
 
 # =====================================================================
@@ -2987,6 +2991,430 @@ function Test-Bypass {
 }
 
 # =====================================================================
+#  Deep checks: attached programs, hooks and hidden code in the game, Amcache, accounts, activity, evidence
+# =====================================================================
+if (-not ('CsDeep' -as [type])) {
+    Add-Type @'
+using System;
+using System.IO;
+using System.Text;
+using System.Collections.Generic;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+using Microsoft.Win32;
+using Microsoft.Win32.SafeHandles;
+public class HolderInfo { public int Pid; public uint Access; }
+public class RegionInfo { public long Address; public long Size; public bool Pe; }
+public class HookInfo { public string Module; public string Function; public string Target; }
+public class AmEntry { public string Path; public string Name; public string Sha1; public string Publisher; public DateTime Time; }
+public static class CsDeep {
+    [StructLayout(LayoutKind.Sequential)] struct MBI { public IntPtr Base; public IntPtr AllocBase; public int AllocProtect; public int p1; public long Size; public int State; public int Protect; public int Type; public int p2; }
+    [DllImport("kernel32.dll", SetLastError = true)] static extern IntPtr OpenProcess(uint access, bool inherit, int pid);
+    [DllImport("kernel32.dll")] static extern bool CloseHandle(IntPtr h);
+    [DllImport("kernel32.dll")] static extern int VirtualQueryEx(IntPtr h, IntPtr a, out MBI m, int size);
+    [DllImport("kernel32.dll")] static extern bool ReadProcessMemory(IntPtr h, IntPtr a, byte[] b, IntPtr size, out IntPtr read);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+    [DllImport("kernel32.dll")] static extern int GetProcessId(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool DuplicateHandle(IntPtr sp, IntPtr h, IntPtr tp, out IntPtr o, uint access, bool inherit, uint opt);
+    [DllImport("ntdll.dll")] static extern uint NtQuerySystemInformation(int cls, IntPtr buf, int len, out int need);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool OpenProcessToken(IntPtr p, uint access, out IntPtr t);
+    [DllImport("advapi32.dll", SetLastError = true)] static extern bool GetTokenInformation(IntPtr t, int cls, out int v, int len, out int need);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern SafeFileHandle CreateFile(string n, uint access, uint share, IntPtr sa, uint disp, uint flags, IntPtr t);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool DeviceIoControl(SafeFileHandle h, uint code, ref long inb, int inl, byte[] outb, int outl, out int ret, IntPtr ov);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool GetFileSizeEx(SafeFileHandle h, out long size);
+    [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)] static extern bool GetDiskFreeSpace(string root, out uint spc, out uint bps, out uint free, out uint total);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int RegLoadAppKey(string file, out IntPtr key, int sam, int opt, int res);
+    [DllImport("advapi32.dll", CharSet = CharSet.Unicode)] static extern int RegQueryInfoKey(SafeRegistryHandle k, IntPtr c, IntPtr cc, IntPtr r, IntPtr sk, IntPtr ms, IntPtr mc, IntPtr v, IntPtr mv, IntPtr ml, IntPtr sd, out long time);
+
+    // programs that hold a handle to the game with the right to write its memory or start a thread in it
+    public static List<HolderInfo> Holders(int pid) {
+        var res = new Dictionary<int, HolderInfo>();
+        int me = System.Diagnostics.Process.GetCurrentProcess().Id;
+        IntPtr self = OpenProcess(0x1000, false, me);
+        int len = 1 << 22, need; IntPtr buf = IntPtr.Zero;
+        try {
+            uint st;
+            while (true) {
+                buf = Marshal.AllocHGlobal(len);
+                st = NtQuerySystemInformation(64, buf, len, out need);
+                if (st != 0xC0000004) break;
+                Marshal.FreeHGlobal(buf); buf = IntPtr.Zero; len = Math.Max(len * 2, need + (1 << 20));
+                if (len > (1 << 29)) throw new Exception("handle list too big");
+            }
+            if (st != 0) throw new Exception("handle list: 0x" + st.ToString("X"));
+            long n = Marshal.ReadInt64(buf); short type = -1;
+            for (long i = 0; i < n; i++) {
+                IntPtr e = new IntPtr(buf.ToInt64() + 16 + i * 40);
+                if (Marshal.ReadInt64(e, 8) == me && Marshal.ReadInt64(e, 16) == self.ToInt64()) { type = Marshal.ReadInt16(e, 30); break; }
+            }
+            if (type < 0) throw new Exception("process handle type not found");
+            var open = new Dictionary<int, IntPtr>();
+            for (long i = 0; i < n; i++) {
+                IntPtr e = new IntPtr(buf.ToInt64() + 16 + i * 40);
+                if (Marshal.ReadInt16(e, 30) != type) continue;
+                uint acc = (uint)Marshal.ReadInt32(e, 24); int owner = (int)Marshal.ReadInt64(e, 8);
+                if ((acc & 0x22) == 0 || owner == pid || owner == me) continue;
+                IntPtr ph;
+                if (!open.TryGetValue(owner, out ph)) { ph = OpenProcess(0x40, false, owner); open[owner] = ph; }
+                if (ph == IntPtr.Zero) continue;
+                IntPtr d;
+                if (!DuplicateHandle(ph, new IntPtr(Marshal.ReadInt64(e, 16)), GetCurrentProcess(), out d, 0x1000, false, 0)) continue;
+                if (GetProcessId(d) == pid) { HolderInfo hi; if (!res.TryGetValue(owner, out hi)) { hi = new HolderInfo { Pid = owner }; res[owner] = hi; } hi.Access |= acc; }
+                CloseHandle(d);
+            }
+            foreach (var h in open.Values) if (h != IntPtr.Zero) CloseHandle(h);
+        } finally { if (buf != IntPtr.Zero) Marshal.FreeHGlobal(buf); CloseHandle(self); }
+        return new List<HolderInfo>(res.Values);
+    }
+
+    static byte[] Read(IntPtr h, long a, int n) { var b = new byte[n]; IntPtr r; return ReadProcessMemory(h, new IntPtr(a), b, new IntPtr(n), out r) && r.ToInt64() == n ? b : null; }
+
+    // executable memory that belongs to no file. Java's own compiled code looks like this too, a program header (MZ/PE) does not.
+    public static List<RegionInfo> ExecRegions(int pid) {
+        var l = new List<RegionInfo>();
+        IntPtr h = OpenProcess(0x410, false, pid);
+        if (h == IntPtr.Zero) throw new Win32Exception();
+        try {
+            long a = 0; MBI m;
+            while (VirtualQueryEx(h, new IntPtr(a), out m, Marshal.SizeOf(typeof(MBI))) != 0) {
+                if (m.State == 0x1000 && m.Type == 0x20000 && (m.Protect & 0xF0) != 0 && (m.Protect & 0x100) == 0) {
+                    bool pe = false; long start = m.Base.ToInt64(), ab = m.AllocBase.ToInt64();
+                    foreach (long s in (ab == start ? new[] { start } : new[] { start, ab })) {
+                        var b = Read(h, s, 0x400);
+                        if (b != null && b[0] == 'M' && b[1] == 'Z') { int o = BitConverter.ToInt32(b, 0x3C); if (o > 0 && o < 0x3F8 && b[o] == 'P' && b[o + 1] == 'E') pe = true; }
+                    }
+                    l.Add(new RegionInfo { Address = start, Size = m.Size, Pe = pe });
+                }
+                long next = m.Base.ToInt64() + m.Size; if (next <= a) break; a = next;
+            }
+        } finally { CloseHandle(h); }
+        return l;
+    }
+
+    static string Owner(long t, string[] files, long[] bases, int[] sizes) { for (int i = 0; i < bases.Length; i++) if (t >= bases[i] && t < bases[i] + sizes[i]) return files[i]; return null; }
+    static long Jump(IntPtr h, long at) {
+        var b = Read(h, at, 14); if (b == null) return 0;
+        if (b[0] == 0xE9) return at + 5 + BitConverter.ToInt32(b, 1);
+        if (b[0] == 0xFF && b[1] == 0x25) { var p = Read(h, at + 6 + BitConverter.ToInt32(b, 2), 8); return p == null ? 0 : BitConverter.ToInt64(p, 0); }
+        if ((b[0] == 0x48 || b[0] == 0x49) && b[1] >= 0xB8 && b[1] <= 0xBF && ((b[10] == 0xFF && b[11] >= 0xE0) || (b[10] == 0x41 && b[11] == 0xFF))) return BitConverter.ToInt64(b, 2);
+        return 0;
+    }
+    // exported functions whose first bytes differ from the file on disk and now jump into another module
+    public static List<HookInfo> Hooks(int pid, string[] files, long[] bases, int[] sizes, int[] check) {
+        var l = new List<HookInfo>();
+        IntPtr h = OpenProcess(0x410, false, pid);
+        if (h == IntPtr.Zero) throw new Win32Exception();
+        try {
+            foreach (int mi in check) {
+                byte[] f; try { f = File.ReadAllBytes(files[mi]); } catch { continue; }
+                try {
+                    int pe = BitConverter.ToInt32(f, 0x3C); if (BitConverter.ToUInt16(f, pe + 24) != 0x20B) continue;
+                    int ns = BitConverter.ToUInt16(f, pe + 6), sec = pe + 24 + BitConverter.ToUInt16(f, pe + 20);
+                    uint er = BitConverter.ToUInt32(f, pe + 24 + 112), es = BitConverter.ToUInt32(f, pe + 24 + 116);
+                    if (er == 0) continue;
+                    bool ex; int eo = Off(f, sec, ns, er, out ex), cnt = BitConverter.ToInt32(f, eo + 24);
+                    int fo = Off(f, sec, ns, BitConverter.ToUInt32(f, eo + 28), out ex), no = Off(f, sec, ns, BitConverter.ToUInt32(f, eo + 32), out ex), oo = Off(f, sec, ns, BitConverter.ToUInt32(f, eo + 36), out ex);
+                    for (int i = 0; i < cnt; i++) {
+                        uint rva = BitConverter.ToUInt32(f, fo + 4 * BitConverter.ToUInt16(f, oo + 2 * i));
+                        if (rva >= er && rva < er + es) continue;
+                        int d = Off(f, sec, ns, rva, out ex); if (!ex || d < 0 || d + 5 > f.Length) continue;
+                        long at = bases[mi] + rva; var b = Read(h, at, 5); if (b == null) continue;
+                        bool same = true; for (int k = 0; k < 5; k++) if (b[k] != f[d + k]) same = false;
+                        if (same) continue;
+                        long t = Jump(h, at); if (t == 0) continue;
+                        string own = Owner(t, files, bases, sizes);
+                        for (int hop = 0; hop < 3 && own == null; hop++) { long t2 = Jump(h, t); if (t2 == 0) break; t = t2; own = Owner(t, files, bases, sizes); }
+                        if (own != null && own == files[mi]) continue;
+                        int s = Off(f, sec, ns, BitConverter.ToUInt32(f, no + 4 * i), out ex), z = s; while (f[z] != 0) z++;
+                        l.Add(new HookInfo { Module = files[mi], Function = Encoding.ASCII.GetString(f, s, z - s), Target = own });
+                    }
+                } catch (IndexOutOfRangeException) { } catch (ArgumentException) { }
+            }
+        } finally { CloseHandle(h); }
+        return l;
+    }
+    static int Off(byte[] f, int sec, int ns, uint rva, out bool exec) {
+        exec = false;
+        for (int i = 0; i < ns; i++) {
+            int s = sec + i * 40; uint va = BitConverter.ToUInt32(f, s + 12), rs = BitConverter.ToUInt32(f, s + 16);
+            if (rva >= va && rva < va + rs) { exec = (BitConverter.ToUInt32(f, s + 36) & 0x20000000) != 0; return (int)(rva - va + BitConverter.ToUInt32(f, s + 20)); }
+        }
+        return -1;
+    }
+    public static bool HasJni(string path) {
+        try { if (new FileInfo(path).Length > 60000000) return false; string s = Encoding.GetEncoding(28591).GetString(File.ReadAllBytes(path)); return s.Contains("JNI_OnLoad") || s.Contains("\0Java_") || s.Contains("Agent_OnAttach"); } catch { return false; }
+    }
+    public static bool IsElevated(int pid) {
+        IntPtr p = OpenProcess(0x1000, false, pid), t; if (p == IntPtr.Zero) return false;
+        try { if (!OpenProcessToken(p, 8, out t)) return false; int v, n; bool ok = GetTokenInformation(t, 20, out v, 4, out n) && v != 0; CloseHandle(t); return ok; } finally { CloseHandle(p); }
+    }
+
+    // where the parts of a file lie on the disk: works for locked files too
+    public static List<long[]> Extents(string path, out long size) {
+        var runs = new List<long[]>();
+        using (var f = CreateFile(path, 0x80, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero)) {
+            if (f.IsInvalid) throw new Win32Exception();
+            if (!GetFileSizeEx(f, out size)) throw new Win32Exception();
+            long vcn = 0; var o = new byte[65536];
+            while (size > 0) {
+                int r; bool ok = DeviceIoControl(f, 0x00090073, ref vcn, 8, o, o.Length, out r, IntPtr.Zero); int err = Marshal.GetLastWin32Error();
+                if (!ok && err != 234) throw new Win32Exception(err);
+                int c = BitConverter.ToInt32(o, 0); long v = BitConverter.ToInt64(o, 8);
+                for (int i = 0; i < c; i++) { long nv = BitConverter.ToInt64(o, 16 + i * 16); runs.Add(new[] { BitConverter.ToInt64(o, 24 + i * 16), nv - v }); v = nv; }
+                vcn = v; if (ok) break;
+            }
+        }
+        return runs;
+    }
+    // reads a file Windows keeps locked straight from the disk (admin), without a shadow copy
+    public static void RawCopy(string path, string target) {
+        long size; var runs = Extents(path, out size);
+        uint spc, bps, x, y; string drive = path.Substring(0, 2);
+        if (!GetDiskFreeSpace(drive + "\\", out spc, out bps, out x, out y)) throw new Win32Exception();
+        long cl = (long)spc * bps;
+        using (var vh = CreateFile("\\\\.\\" + drive, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero)) {
+            if (vh.IsInvalid) throw new Win32Exception();
+            using (var vs = new FileStream(vh, FileAccess.Read, 1 << 16)) using (var w = File.Create(target)) {
+                var b = new byte[cl]; long left = size;
+                foreach (var run in runs) {
+                    if (run[0] >= 0) vs.Seek(run[0] * cl, SeekOrigin.Begin);
+                    for (long i = 0; i < run[1] && left > 0; i++) {
+                        if (run[0] >= 0) { int got = 0; while (got < b.Length) { int g = vs.Read(b, got, b.Length - got); if (g <= 0) throw new EndOfStreamException(); got += g; } } else Array.Clear(b, 0, b.Length);
+                        int take = (int)Math.Min(cl, left); w.Write(b, 0, take); left -= take;
+                    }
+                }
+            }
+        }
+    }
+    public static List<AmEntry> ReadAmcache(string hive) {
+        var l = new List<AmEntry>(); IntPtr k; int e = RegLoadAppKey(hive, out k, 0x20019, 0, 0);
+        if (e != 0) throw new Win32Exception(e);
+        using (var root = RegistryKey.FromHandle(new SafeRegistryHandle(k, true))) {
+            var inv = root.OpenSubKey("Root\\InventoryApplicationFile"); if (inv == null) throw new Exception("no program list in Amcache");
+            using (inv) foreach (string n in inv.GetSubKeyNames()) using (var s = inv.OpenSubKey(n)) {
+                if (s == null) continue; long t = 0; IntPtr z = IntPtr.Zero; RegQueryInfoKey(s.Handle, z, z, z, z, z, z, z, z, z, z, out t);
+                string id = Convert.ToString(s.GetValue("FileId")), p = Convert.ToString(s.GetValue("LowerCaseLongPath"));
+                if (p.Length == 0) continue;
+                l.Add(new AmEntry { Path = p, Name = Convert.ToString(s.GetValue("Name")), Sha1 = id.Length == 44 ? id.Substring(4) : id, Publisher = Convert.ToString(s.GetValue("Publisher")), Time = DateTime.FromFileTime(t) });
+            }
+        }
+        return l;
+    }
+}
+'@
+}
+
+function Test-IsAdmin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+# a finding with everything the results view shows: title, kind of trace, tag
+function New-Finding($Level, $Area, $Title, $Kind, $Tag, $Text) { [pscustomobject]@{ Level = $Level; Area = $Area; Title = $Title; Kind = $Kind; Tag = $Tag; Text = $Text } }
+$Script:SigCache = @{}
+function Get-SignState([string]$Path) {
+    if (-not $Script:SigCache.ContainsKey($Path)) { $Script:SigCache[$Path] = try { [string](Get-AuthenticodeSignature -LiteralPath $Path).Status } catch { 'Unknown' } }
+    $Script:SigCache[$Path]
+}
+$Script:OverlayRx = '(?i)\\(windhawk|nvidia[^\\]*|amd|ati technologies|intel|discord|obs-studio|obs|steam|overwolf|medal[^\\]*|rtss|rivatuner[^\\]*|msi afterburner|razer|logi[^\\]*|lghub|wallpaper engine|translucenttb)\\|\\DriverStore\\'
+$Script:NativeRx = '(?i)^(lib)?(lwjgl|glfw|openal|jemalloc|jnidispatch|jna|jinput|tinyfd|sapiwrapper|nfd|stb|discord|netty|zstd|opus|rnnoise|speex|lame|sqlite|text2speech|freetype|shaderc|spvc|vma)'
+
+# ---- programs and code inside the running game
+function Test-GameMemory([int]$ProcId) {
+    $game = Get-CimInstance Win32_Process -Filter "ProcessId=$ProcId"
+    if (-not $game) { return New-Finding 'ERROR' 'Game memory' 'Game is closed' 'Memory trace' '' "Process $ProcId is gone." }
+    $who = "PID $ProcId"
+    try {
+        $n = 0
+        foreach ($h in [CsDeep]::Holders($ProcId)) {
+            $o = Get-CimInstance Win32_Process -Filter "ProcessId=$($h.Pid)"
+            if (-not $o -or -not $o.ExecutablePath) { continue }
+            $n++; $path = $o.ExecutablePath; $sig = Get-SignState $path
+            $rights = @($(if ($h.Access -band 0x20) { 'write its memory' }), $(if ($h.Access -band 2) { 'start code in it' }) | Where-Object { $_ }) -join ' and '
+            $hit = Get-ToolLevel ([IO.Path]::GetFileName($path))
+            # script hosts are signed, but the script they run is not
+            $script = $o.Name -match '(?i)^(python\w*|powershell|pwsh|autohotkey\w*|node|wscript|cscript|lua\w*)\.exe$'
+            $trusted = -not $script -and ($h.Pid -eq $game.ParentProcessId -or $path -match $Script:OverlayRx -or $sig -eq 'Valid')
+            $lvl = if ($hit) { 'FLAGGED' } elseif ($trusted) { 'INFO' } else { 'WARNING' }
+            New-Finding $lvl 'Attached programs' 'Program attached to Minecraft while it runs' 'Attached program' 'In game' ('{0} (PID {1}) has {2} open and can {3}. Signature: {4}.  {5}' -f $o.Name, $h.Pid, $who, $rights, $sig, $path)
+        }
+        New-Finding 'INFO' 'Attached programs' 'Attached programs checked' 'Attached program' '' "$n program(s) can change the memory of $who. Launchers, overlays and antivirus are normal; programs of other users or Windows need admin to be seen."
+    } catch { New-Finding 'INFO' 'Attached programs' 'Attached programs not readable' 'Attached program' '' ('Could not check: ' + $_.Exception.Message) }
+
+    try {
+        $mods = @((Get-Process -Id $ProcId).Modules | Where-Object { $_.FileName })
+        $javaDir = if ($game.ExecutablePath) { Split-Path (Split-Path $game.ExecutablePath) } else { '' }
+        foreach ($m in $mods) {
+            $f = $m.FileName
+            if ($f.StartsWith($env:WINDIR, 'OrdinalIgnoreCase') -or ($javaDir -and $f.StartsWith($javaDir, 'OrdinalIgnoreCase')) -or $f -match $Script:OverlayRx) { continue }
+            if ((Get-SignState $f) -eq 'Valid' -or -not [CsDeep]::HasJni($f)) { continue }
+            $known = [IO.Path]::GetFileName($f) -match $Script:NativeRx
+            New-Finding $(if ($known) { 'INFO' } else { 'WARNING' }) 'JNI libraries' $(if ($known) { 'Known game library without signature' } else { 'Unsigned JNI library loaded' }) 'Memory trace' 'In game' ('{0} in {1}: native code that talks to Java and is not signed.{2}' -f $f, $who, $(if ($known) { ' The name belongs to a normal Minecraft library.' } else { ' Mods can ship these; ask which mod it belongs to.' }))
+        }
+        $want = '(?i)^(ntdll|kernel32|kernelbase|user32|win32u|gdi32|opengl32|ws2_32|jvm|java|glfw.*|lwjgl.*)\.dll$'
+        $idx = [int[]]@(for ($i = 0; $i -lt $mods.Count; $i++) { if ([IO.Path]::GetFileName($mods[$i].FileName) -match $want) { $i } })
+        $hooks = [CsDeep]::Hooks($ProcId, [string[]]@($mods | ForEach-Object { $_.FileName }), [long[]]@($mods | ForEach-Object { $_.BaseAddress.ToInt64() }), [int[]]@($mods | ForEach-Object { $_.ModuleMemorySize }), $idx)
+        foreach ($g in @($hooks | Group-Object Module, Target)) {
+            $x = $g.Group[0]; $t = $x.Target; $mn = [IO.Path]::GetFileName($x.Module)
+            $ok = $t -and ($t -match $Script:OverlayRx -or (Get-SignState $t) -eq 'Valid')
+            New-Finding $(if ($ok) { 'INFO' } else { 'WARNING' }) 'Hooks' $(if ($t) { 'Code of a game module jumps to another module' } else { 'Code of a game module jumps to memory without a file' }) 'Memory trace' 'In game' ('{0} in {1}: {2} changed function(s) ({3}) jump to {4}.{5}' -f $mn, $who, $g.Count, ((@($g.Group | ForEach-Object { $_.Function }) | Select-Object -First 6) -join ', '), $(if ($t) { $t } else { 'memory that belongs to no file' }), $(if ($ok) { ' Signed programs, overlays and antivirus do this.' } else { ' Cheats hook functions this way, some recorders too.' }))
+        }
+        New-Finding 'INFO' 'Hooks' 'Game functions compared with their files' 'Memory trace' '' ('Compared the functions of {0} modules in {1} with the files on disk, {2} redirected.' -f $idx.Count, $who, $hooks.Count)
+    } catch { New-Finding 'INFO' 'Hooks' 'Game modules not readable' 'Memory trace' '' ('Could not check: ' + $_.Exception.Message) }
+
+    try {
+        $r = [CsDeep]::ExecRegions($ProcId)
+        foreach ($x in @($r | Where-Object Pe | Select-Object -First 20)) { New-Finding 'WARNING' 'Game memory' 'Program loaded in memory without a file' 'Memory trace' 'In game' ('0x{0:X} ({1:n0} KB) in {2} holds a whole program or DLL that belongs to no file on disk. Manual-map injectors leave this.' -f $x.Address, ($x.Size / 1KB), $who) }
+        $sum = [long]0; foreach ($x in $r) { $sum += $x.Size }
+        New-Finding 'INFO' 'Game memory' 'Executable memory without a file' 'Memory trace' 'In game' ('{0} areas ({1:n1} MB) in {2}. Java puts its own compiled code there, so this alone is normal.' -f $r.Count, ($sum / 1MB), $who)
+    } catch { New-Finding 'INFO' 'Game memory' 'Game memory not readable' 'Memory trace' '' ('Could not check: ' + $_.Exception.Message) }
+}
+
+# ---- Windows artifacts: Amcache, elevated files, script tasks, download-and-run commands
+function Read-AmcacheList {
+    $tmp = Join-Path $env:TEMP ('aeris-' + [guid]::NewGuid().ToString('N')); $src = "$env:WINDIR\AppCompat\Programs\Amcache.hve"
+    try {
+        [CsDeep]::RawCopy($src, "$tmp.hve")
+        foreach ($l in '.LOG1', '.LOG2') { if (Test-Path -LiteralPath "$src$l") { try { [CsDeep]::RawCopy("$src$l", "$tmp.hve$l") } catch { } } }
+        return , [CsDeep]::ReadAmcache("$tmp.hve")
+    } finally { Get-ChildItem -Path "$tmp*" -Force -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue }
+}
+function ConvertTo-AmcacheFindings($Entries) {
+    foreach ($e in $Entries) {
+        $hit = Get-ToolLevel ([IO.Path]::GetFileName($e.Path)); if (-not $hit) { continue }
+        $here = Test-Path -LiteralPath $e.Path
+        New-Finding $(if ($e.Path -match '(?i)^[a-z]:\\(program files|windows)') { 'INFO' } else { $hit[0] }) 'Amcache' ('"{0}" in Amcache' -f $hit[1]) $(if ($here) { 'File found' } else { 'Seen earlier' }) $(if ($here) { 'On disk' } else { 'Deleted' }) ('{0}, recorded {1}, SHA-1 {2}, publisher: {3}.{4}' -f $e.Path, $e.Time.ToString('yyyy-MM-dd HH:mm'), $e.Sha1, $(if ($e.Publisher) { $e.Publisher } else { 'none' }), $(if ($here) { ' The file is still there.' } else { ' The file is GONE now; the SHA-1 can still be looked up.' }))
+    }
+}
+function Find-DownloadCommands([string[]]$Lines) {
+    # MCSCANNER-RULES
+    $get = '(?i)\b(irm|iwr|curl|wget|invoke-restmethod|invoke-webrequest|start-bitstransfer)\b|net\.webclient'
+    foreach ($l in $Lines) {
+        if (-not $l -or $l -match '(?i)devin23r/aeris') { continue }
+        $why = if ($l -match $get -and $l -match '(?i)\|\s*(iex|invoke-expression)\b|\b(iex|invoke-expression)\b\s*[("$&]') { 'downloads code and runs it directly, nothing stays on disk' }
+            elseif ($l -match '(?i)powershell.*\s-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{40,}') { 'runs a hidden (encoded) command' }
+            elseif ($l -match '(?i)reflection\.assembly\]::load\b') { 'loads a program from memory' }
+        if ($why) { New-Finding 'WARNING' 'PowerShell' 'Suspicious PowerShell command' 'Windows artifacts' 'Needs review' ('"{0}" - {1}. Installers use this too: look at the address.' -f $l.Trim().Substring(0, [Math]::Min(220, $l.Trim().Length)), $why) }
+    }
+}
+function Test-Artifacts {
+    if (Test-IsAdmin) {
+        try { $am = Read-AmcacheList; ConvertTo-AmcacheFindings $am; New-Finding 'INFO' 'Amcache' 'Amcache checked' 'Windows artifacts' '' "Read $($am.Count) files Windows recorded in Amcache, also deleted ones." }
+        catch { New-Finding 'INFO' 'Amcache' 'Amcache not readable' 'Windows artifacts' '' ('Could not read Amcache: ' + $_.Exception.Message) }
+    } else { New-Finding 'INFO' 'Amcache' 'Amcache needs admin' 'Windows artifacts' '' 'Amcache (files Windows recorded with their SHA-1, also deleted ones) needs administrator rights.' }
+
+    try {
+        $files = @{}
+        foreach ($k in 'HKCU:\Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers', 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers') {
+            $i = Get-Item $k -ErrorAction SilentlyContinue
+            if ($i) { foreach ($v in $i.GetValueNames()) { if ([string]$i.GetValue($v) -match 'RUNASADMIN') { $files[$v] = 'is set to always run as administrator' } } }
+        }
+        foreach ($p in @(Get-CimInstance Win32_Process | Where-Object ExecutablePath)) { if ([CsDeep]::IsElevated($p.ProcessId)) { $files[$p.ExecutablePath] = "runs as administrator now (PID $($p.ProcessId))" } }
+        foreach ($f in $files.Keys) {
+            if (-not (Test-Path -LiteralPath $f)) { New-Finding 'WARNING' 'Elevated files' 'Deleted file was set to run as administrator' 'Windows artifacts' 'Deleted' "$f $($files[$f]), but the file is GONE."; continue }
+            $s = Get-SignState $f
+            if ($s -ne 'Valid') { New-Finding 'WARNING' 'Elevated files' 'Unsigned file run as administrator' 'Windows artifacts' 'Needs review' "$f $($files[$f]). Signature: $s." }
+        }
+        New-Finding 'INFO' 'Elevated files' 'Administrator programs checked' 'Windows artifacts' '' "Checked $($files.Count) program(s) that run as administrator."
+    } catch { New-Finding 'INFO' 'Elevated files' 'Administrator programs not readable' 'Windows artifacts' '' $_.Exception.Message }
+
+    try {
+        $n = 0
+        foreach ($t in @(Get-ScheduledTask | Where-Object { $_.TaskPath -notlike '\Microsoft\*' })) {
+            $n++
+            foreach ($a in @($t.Actions)) {
+                $c = ([string]$a.Execute + ' ' + [string]$a.Arguments).Trim()
+                if ($c -match '(?i)\.(ps1|bat|cmd|vbs|js|ahk|py|hta)\b|\b(powershell|pwsh|wscript|cscript|mshta)(\.exe)?\b') { New-Finding 'WARNING' 'Scheduled tasks' 'Scheduled task runs a script' 'Windows artifacts' 'Needs review' ('{0}{1} ({2}) runs: {3}' -f $t.TaskPath, $t.TaskName, $t.State, $c) }
+            }
+        }
+        New-Finding 'INFO' 'Scheduled tasks' 'Scheduled tasks checked' 'Windows artifacts' '' "Checked $n scheduled task(s) that are not from Microsoft."
+    } catch { New-Finding 'INFO' 'Scheduled tasks' 'Scheduled tasks not readable' 'Windows artifacts' '' $_.Exception.Message }
+
+    $hist = Join-Path $env:APPDATA 'Microsoft\Windows\PowerShell\PSReadLine\ConsoleHost_history.txt'
+    if (Test-Path -LiteralPath $hist) { try { Find-DownloadCommands ([string[]]@([IO.File]::ReadAllLines($hist) | Select-Object -Unique)) } catch { New-Finding 'INFO' 'PowerShell' 'PowerShell history not readable' 'Windows artifacts' '' $_.Exception.Message } }
+}
+
+function Test-DeepAll {
+    foreach ($j in @(Get-JavaProcesses)) { Test-GameMemory $j.Id }
+    Test-Artifacts
+}
+
+# ---- accounts: only names and ids are taken from the launcher files, never login tokens
+function Find-Profiles($Node, [int]$Depth = 0) {
+    if ($null -eq $Node -or $Depth -gt 8) { return }
+    if ($Node -is [array]) { foreach ($x in $Node) { Find-Profiles $x ($Depth + 1) }; return }
+    if ($Node -isnot [Management.Automation.PSCustomObject]) { return }
+    $id = @($Node.uuid, $Node.id) | Where-Object { $_ -is [string] -and ($_ -replace '-') -match '^[0-9a-fA-F]{32}$' } | Select-Object -First 1
+    $nm = @($Node.name, $Node.username, $Node.displayName) | Where-Object { $_ -is [string] -and $_ -match '^\w{2,16}$' } | Select-Object -First 1
+    if ($id -and $nm) { [pscustomobject]@{ Name = $nm; Id = ($id -replace '-').ToLowerInvariant() } }
+    foreach ($q in $Node.PSObject.Properties) { if ($q.Value -is [array] -or $q.Value -is [Management.Automation.PSCustomObject]) { Find-Profiles $q.Value ($Depth + 1) } }
+}
+function Get-Accounts {
+    $acc = @{}
+    $put = { param($name, $id, $src, $when)
+        $k = $name.ToLowerInvariant()
+        if (-not $acc[$k]) { $acc[$k] = [pscustomobject]@{ Name = $name; Id = ''; Sources = @(); Last = '' } }
+        if ($id) { $acc[$k].Id = $id }; if ($acc[$k].Sources -notcontains $src) { $acc[$k].Sources += $src }
+        $w = $when.ToString('yyyy-MM-dd HH:mm'); if ($w -gt $acc[$k].Last) { $acc[$k].Last = $w } }
+    $files = @(
+        @('Minecraft Launcher', "$env:APPDATA\.minecraft\launcher_accounts.json"), @('Minecraft Launcher', "$env:APPDATA\.minecraft\launcher_accounts_microsoft_store.json"),
+        @('Lunar', "$env:USERPROFILE\.lunarclient\settings\game\accounts.json"), @('Feather', "$env:APPDATA\.feather\accounts.json"),
+        @('Prism', "$env:APPDATA\PrismLauncher\accounts.json"), @('MultiMC', "$env:APPDATA\MultiMC\accounts.json"), @('TLauncher', "$env:APPDATA\.minecraft\TlauncherProfiles.json"))
+    foreach ($f in $files) {
+        if (-not (Test-Path -LiteralPath $f[1])) { continue }
+        try { foreach ($a in @(Find-Profiles (Get-Content -LiteralPath $f[1] -Raw -Encoding UTF8 | ConvertFrom-Json))) { & $put $a.Name $a.Id $f[0] (Get-Item -LiteralPath $f[1]).LastWriteTime } } catch { }
+    }
+    # names the game logged in with, also accounts that were removed from the launcher
+    $logs = @(foreach ($d in "$env:APPDATA\.minecraft\logs", "$env:USERPROFILE\.lunarclient\logs", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\.feather\logs", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles") {
+        if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Recurse -Depth 5 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.log(\.gz)?$' -and $_.Length -lt 30MB } } }) | Sort-Object LastWriteTime -Descending | Select-Object -First 300
+    foreach ($l in $logs) {
+        $fs = $null; $rd = $null
+        try {
+            $fs = New-Object IO.FileStream($l.FullName, 'Open', 'Read', 'ReadWrite, Delete')
+            $st = if ($l.Extension -eq '.gz') { New-Object IO.Compression.GZipStream($fs, [IO.Compression.CompressionMode]::Decompress) } else { $fs }
+            $rd = New-Object IO.StreamReader($st)
+            for ($i = 0; $i -lt 400 -and $null -ne ($line = $rd.ReadLine()); $i++) { if ($line -match 'Setting user: (\w{2,16})\s*$') { & $put $Matches[1] '' 'Game log' $l.LastWriteTime; break } }
+        } catch { } finally { if ($rd) { $rd.Dispose() }; if ($fs) { $fs.Dispose() } }
+    }
+    return @($acc.Values | Sort-Object Last -Descending)
+}
+
+# ---- activity: every program start Windows remembers, newest first
+function Get-Activity {
+    $rows = New-Object System.Collections.Generic.List[object]; $admin = Test-IsAdmin
+    $put = { param($when, $src, $path) if ($when -and $when.Year -gt 2000) { $rows.Add([pscustomobject]@{ Time = $when.ToString('yyyy-MM-dd HH:mm:ss'); Source = $src; Name = ($path -split '\\')[-1]; Path = $path }) } }
+    foreach ($p in @(Get-CimInstance Win32_Process | Where-Object ExecutablePath)) { & $put $p.CreationDate 'Running now' $p.ExecutablePath }
+    foreach ($k in @(Get-ChildItem 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist' -ErrorAction SilentlyContinue)) {
+        $c = Get-Item (Join-Path $k.PSPath 'Count') -ErrorAction SilentlyContinue; if (-not $c) { continue }
+        foreach ($v in $c.GetValueNames()) { $d = $c.GetValue($v); if ($d -is [byte[]] -and $d.Length -ge 68) { $ft = [BitConverter]::ToInt64($d, 60); $n = ConvertFrom-Rot13 $v; if ($ft -gt 0 -and $n -notmatch '^UEME_') { try { & $put ([DateTime]::FromFileTime($ft)) 'UserAssist' $n } catch { } } } }
+    }
+    $pca = "$env:SystemRoot\appcompat\pca\PcaAppLaunchDic.txt"
+    if (Test-Path -LiteralPath $pca) { try { foreach ($l in [IO.File]::ReadAllLines($pca)) { if ($l -match '^(.+?)\|(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)') { & $put ([datetime]::SpecifyKind([datetime]::ParseExact($Matches[2], 'yyyy-MM-dd HH:mm:ss', $null), 'Utc').ToLocalTime()) 'PCA' $Matches[1] } } } catch { } }
+    if ($admin) {
+        foreach ($u in @(Get-ChildItem 'HKLM:\SYSTEM\CurrentControlSet\Services\bam\State\UserSettings' -ErrorAction SilentlyContinue)) { foreach ($v in $u.GetValueNames()) { $d = $u.GetValue($v); if ($v -match '^\\Device\\' -and $d -is [byte[]] -and $d.Length -ge 8) { try { & $put ([DateTime]::FromFileTime([BitConverter]::ToInt64($d, 0))) 'BAM' $v } catch { } } } }
+        foreach ($f in @(Get-ChildItem "$env:WINDIR\Prefetch" -Filter *.pf -ErrorAction SilentlyContinue)) {
+            try { $runs = $null; $cnt = 0; [void][CsForensic]::ReadPrefetch($f.FullName, [ref]$runs, [ref]$cnt); foreach ($r in $runs) { & $put $r 'Prefetch' ($f.Name -replace '-[0-9A-F]{8}\.pf$', '') } } catch { }
+        }
+    }
+    return @{ admin = $admin; total = $rows.Count; rows = @($rows | Sort-Object Time -Descending | Select-Object -First 10000) }
+}
+
+# ---- evidence: fingerprint of each flagged file, so it can be checked later
+function Get-Evidence([string[]]$Paths) {
+    foreach ($p in @($Paths | Where-Object { $_ } | Select-Object -Unique -First 40)) {
+        $i = Get-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue
+        if (-not $i -or $i.PSIsContainer) { [pscustomobject]@{ Path = $p; Exists = [bool]$i; Sha256 = ''; Size = 0; Created = ''; Changed = ''; Signature = ''; From = '' }; continue }
+        $z = @(Get-Content -LiteralPath $p -Stream Zone.Identifier -ErrorAction SilentlyContinue | Where-Object { $_ -match '^(HostUrl|ReferrerUrl)=https?:' } | Select-Object -First 1)
+        [pscustomobject]@{ Path = $p; Exists = $true; Size = $i.Length; Created = $i.CreationTime.ToString('yyyy-MM-dd HH:mm:ss'); Changed = $i.LastWriteTime.ToString('yyyy-MM-dd HH:mm:ss'); Signature = Get-SignState $p
+            Sha256 = $(if ($i.Length -lt 300MB) { try { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLowerInvariant() } catch { 'not readable' } } else { 'file too big' }); From = $(if ($z) { ([string]$z[0]) -replace '^\w+=' -replace '[?#].*$' } else { '' }) }
+    }
+}
+function Get-PCInfo {
+    $o = Get-CimInstance Win32_OperatingSystem; $c = Get-CimInstance Win32_ComputerSystem
+    $g = @(Get-JavaProcesses | ForEach-Object { (Get-CimInstance Win32_Process -Filter "ProcessId=$($_.Id)").CreationDate } | Where-Object { $_ } | Sort-Object)
+    $f = 'yyyy-MM-dd HH:mm'
+    [pscustomobject]@{ Windows = "$($o.Caption) (build $($o.BuildNumber))"; Installed = $o.InstallDate.ToString($f); Boot = $o.LastBootUpTime.ToString($f); GameStart = $(if ($g) { $g[0].ToString($f) } else { '' })
+        Scanned = (Get-Date).ToString($f); User = $env:USERNAME; PC = $env:COMPUTERNAME; Model = "$($c.Manufacturer) $($c.Model)"; Memory = '{0:n0} GB' -f ($c.TotalPhysicalMemory / 1GB)
+        VirtualMachine = [bool]("$($c.Manufacturer) $($c.Model)" -match '(?i)virtualbox|vmware|kvm|qemu|virtual machine|xen'); Admin = Test-IsAdmin; TimeZone = [TimeZoneInfo]::Local.DisplayName }
+}
+
+# =====================================================================
 #  Console mode (for testing / quick checks)
 # =====================================================================
 if ($CliScan) {
@@ -2996,7 +3424,7 @@ if ($CliScan) {
     }
     return
 }
-if ($CliProcess -or $CliPid) {
+if ($CliProcess -or ($CliPid -and -not $CliDeep)) {
     $targets = if ($CliPid) { @([pscustomobject]@{ Id = $CliPid; Name = (Get-Process -Id $CliPid).ProcessName }) } else { Get-JavaProcesses }
     if (-not $targets) { 'No java/javaw process running.' }
     foreach ($p in $targets) {
@@ -3026,6 +3454,10 @@ if ($CliAll) {
 }
 if ($CliInject) {
     foreach ($f in (Test-Injection)) { '{0,-8} {1,-14} {2}' -f $f.Level, $f.Area, $f.Text }
+    return
+}
+if ($CliDeep) {
+    foreach ($f in $(if ($CliPid) { Test-GameMemory $CliPid } else { Test-DeepAll })) { '{0,-8} {1,-18} {2}: {3}' -f $f.Level, $f.Area, $f.Title, $f.Text }
     return
 }
 if ($CliFullPC) {
@@ -3088,6 +3520,11 @@ function Invoke-Api([string]$Method, [string]$Path, [string]$Body) {
         '/api/proc' { return @(Test-JavaProcess ([int]$q.pid) ([bool]$q.deep)) }
         '/api/system' { return @(Test-System) }
         '/api/services' { return @(Test-Services) }
+        '/api/deep' { return @(Test-DeepAll) }
+        '/api/accounts' { return @(Get-Accounts) }
+        '/api/activity' { return Get-Activity }
+        '/api/evidence' { return @(Get-Evidence ([string[]]@($q.paths))) }
+        '/api/pcinfo' { return Get-PCInfo }
         '/api/fullpc' { return @(Test-FullPC) }
         '/api/bypass' { return @(Test-Bypass) }
         '/api/inject' { return @(Test-Injection) }
