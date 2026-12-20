@@ -4,7 +4,8 @@
     irm https://raw.githubusercontent.com/devin23r/aeris/main/run.ps1 | iex
 
   Downloads CheatScanner.ps1 and CheatScanner.html into %TEMP%\AerisSSTool
-  and starts the scanner from there. Nothing is installed; the scanner only reads.
+  and starts the scanner from there. Nothing is installed; the scanner only reads, unless you
+  click "Turn on" for a Windows service that is off.
   Run it in PowerShell as administrator for full results.
 #>
 & {

@@ -2,7 +2,7 @@
 
 Minecraft cheat scanner for screenshare staff.
 
-Screenshare tool for Minecraft FFA / PvP staff. It only reads, it never changes or deletes anything.
+Screenshare tool for Minecraft FFA / PvP staff. It only reads and never deletes anything. The only thing it can change is a Windows service that is off, and only when you click "Turn on" in the Services section.
 A flag is a hint for a human to review, not proof.
 
 ## Start
@@ -88,6 +88,7 @@ Section 2 also shows how code got into a **running** game: a Java agent attached
 
 **5 · Bypass checks**
 - Service status list (like other SS tools): SysMain, PcaSvc, DPS, EventLog, Schedule, DusmSvc, Appinfo, CDPSvc and the BAM driver, each with state, start type and the time it started. Flags services that are disabled, stopped, or restarted after boot; Explorer restarts.
+- "Turn on" switches a service that is off back to its normal Windows setting and starts it (one click per service or all at once; without admin Windows asks first). The finding that it was off stays in the results and the report.
 - Cleared event logs, start-type changes of those services, a recreated NTFS file journal, an emptied or switched-off Prefetch.
 - Bypass commands in the PowerShell history and PowerShell script log (stopping services, clearing logs, deleting the journal / Prefetch / BAM …).
 - Program traces (UserAssist, MuiCache, and BAM as admin): known tools, and programs that ran and are deleted now.

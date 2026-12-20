@@ -76,6 +76,7 @@
   table.svc th { text-align: left; font-size: 11px; font-weight: 800; text-transform: uppercase; letter-spacing: 0.06em; color: var(--sub); padding: 6px 8px; }
   table.svc td { padding: 8px; border-top: 1px solid var(--line); vertical-align: top; }
   table.svc td:first-child { font-weight: 700; white-space: nowrap; }
+  table.svc td.act { text-align: right; width: 1%; white-space: nowrap; padding-top: 4px; padding-bottom: 4px; }
   table.svc .when { font-variant-numeric: tabular-nums; white-space: nowrap; }
   table.svc .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 8px; background: var(--ok); }
   table.svc tr.WARNING .dot { background: var(--warn); } table.svc tr.FLAGGED .dot { background: var(--bad); } table.svc tr.INFO .dot { background: var(--sub); }
@@ -110,7 +111,7 @@
 <div class="wrap">
   <aside>
     <h1>Aeris</h1>
-    <p class="lead">Minecraft screenshare tool for FFA / PvP staff. Only reads, never changes anything.</p>
+    <p class="lead">Minecraft screenshare tool for FFA / PvP staff. Only reads. It changes nothing unless you click “Turn on” in Services.</p>
     <div class="panel">
       <div class="score">
         <div class="ring" id="ring"><span id="scoreNum">–</span></div>
@@ -203,11 +204,13 @@
 
     <section id="s-svc">
       <h2>6 · Services</h2>
-      <p class="hint">Checks if every service that records program use is ON or OFF: SysMain, PcaSvc, DPS, EventLog, Schedule, DusmSvc, Appinfo, CDPSvc and the BAM driver. Something switched OFF is a reason to ask why.</p>
+      <p class="hint">Checks if every service that records program use is ON or OFF: SysMain, PcaSvc, DPS, EventLog, Schedule, DusmSvc, Appinfo, CDPSvc and the BAM driver. Something switched OFF is a reason to ask why. “Turn on” gives the service its normal Windows setting back and starts it; without administrator rights Windows asks you first. The finding that it was off stays in the results.</p>
       <div class="row">
         <button id="svcBtn">Check services</button>
+        <button id="svcAllOn" class="ghost" hidden>Turn all on</button>
         <label class="inline"><input type="checkbox" id="onlyBadSvc"> only show OFF</label>
       </div>
+      <div id="svcMsg" class="status" role="status"></div>
       <div id="svcOut"></div>
     </section>
 
@@ -457,6 +460,8 @@ const runDeep = findingSection('deep', '/api/deep', 'deepBtn', 'deepOut', 'onlyB
 const runBypass = findingSection('bypass', '/api/bypass', 'bypBtn', 'bypOut', 'onlyBadByp', 'Checking services, event logs, file journal, program traces, command history, hidden jars and logs (about 20 s) …');
 
 // ======================= 6. services: status table + findings
+const svcOn = (r) => r.State === 'Running';
+const svcFix = (r) => r.State !== 'Missing' && (!svcOn(r) || r.StartMode === 'Disabled');   // a running service that is Disabled is off after the next restart
 async function runServices() {
   const out = $('svcOut');
   $('svcBtn').disabled = true;
@@ -464,16 +469,35 @@ async function runServices() {
   try {
     state.services = arr(await api('/api/services'));
     const rows = state.services.filter((f) => f.Area === 'Service status');
-    const on = (r) => r.State === 'Running';
-    const off = rows.filter((r) => !on(r));
+    const on = svcOn;
+    const off = rows.filter((r) => !on(r)), fix = rows.filter(svcFix);
+    $('svcAllOn').hidden = fix.length < 2;
+    $('svcAllOn').textContent = 'Turn all on (' + fix.length + ')';
     out.innerHTML = '<div class="status">' + (off.length ? '<span class="tag FLAGGED">' + off.length + ' OFF</span> · ' : '') + '<span class="tag CLEAN">' + (rows.length - off.length) + ' / ' + rows.length + ' ON</span></div>' +
-      '<table class="svc" id="svcTable"><tr><th>Service</th><th>Name</th><th>On / Off</th><th>Start type</th></tr>' + rows.map((r) =>
-        '<tr class="' + (on(r) ? 'CLEAN' : 'FLAGGED') + '"><td><span class="dot"></span>' + esc(r.Svc) + '</td><td>' + esc(r.Display) + '</td><td><span class="tag ' + (on(r) ? 'CLEAN">ON' : 'FLAGGED">OFF') + '</span></td><td>' + esc(r.StartMode) + '</td></tr>').join('') + '</table>';
+      '<table class="svc" id="svcTable"><tr><th>Service</th><th>Name</th><th>On / Off</th><th>Start type</th><th></th></tr>' + rows.map((r) =>
+        '<tr class="' + (!on(r) ? 'FLAGGED' : svcFix(r) ? 'WARNING' : 'CLEAN') + '"><td><span class="dot"></span>' + esc(r.Svc) + '</td><td>' + esc(r.Display) + '</td><td><span class="tag ' + (on(r) ? 'CLEAN">ON' : 'FLAGGED">OFF') + '</span></td><td>' + esc(r.StartMode) + '</td><td class="act">' + (svcFix(r) ? '<button class="small" data-svc="' + esc(r.Svc) + '" aria-label="Turn on ' + esc(r.Svc) + '">Turn on</button>' : '') + '</td></tr>').join('') + '</table>';
     $('svcTable').classList.toggle('only-bad', $('onlyBadSvc').checked);
     updateScore();
   } finally { $('svcBtn').disabled = false; }
 }
-$('svcBtn').onclick = runServices;
+const SVC_RESULT = { on: ' is on now.', restart: ' is switched on, but only starts after a restart of the PC.', failed: ' could not be switched on.' };
+async function turnOn(names) {
+  const btns = [...document.querySelectorAll('#svcOut [data-svc], #svcAllOn, #svcBtn')], msg = $('svcMsg');
+  btns.forEach((b) => { b.disabled = true; });
+  msg.innerHTML = '<span class="muted"><span class="spin"></span>Turning on ' + esc(names.join(', ')) + ' … If Windows asks for permission, click Yes.</span>';
+  let text;
+  try {
+    const r = await api('/api/services/on', { names });
+    text = r.error ? '<span class="tag FLAGGED">' + esc(r.error) + '</span>'
+      : arr(r.results).map((x) => '<div><span class="tag ' + ({ on: 'CLEAN', restart: 'WARNING' }[x.Result] || 'FLAGGED') + '">' + esc(x.Svc) + '</span>' + SVC_RESULT[x.Result] + '</div>').join('');
+  } catch (e) { text = '<span class="tag FLAGGED">' + esc(e.message) + '</span>'; }
+  btns.forEach((b) => { b.disabled = false; });
+  await runServices();
+  msg.innerHTML = text;
+}
+$('svcOut').addEventListener('click', (e) => { const b = e.target.closest('[data-svc]'); if (b) turnOn([b.dataset.svc]); });
+$('svcAllOn').onclick = () => turnOn([...document.querySelectorAll('#svcOut [data-svc]')].map((b) => b.dataset.svc));
+$('svcBtn').onclick = () => { $('svcMsg').innerHTML = ''; return runServices(); };
 $('onlyBadSvc').onchange = (e) => { const l = $('svcTable'); if (l) l.classList.toggle('only-bad', e.target.checked); };
 
 // ======================= 9. results: every finding in one list, with categories, filters and search

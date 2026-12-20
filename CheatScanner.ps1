@@ -8,7 +8,8 @@
   - System check: running autoclickers / injectors / Cheat Engine, suspicious files in
     Downloads, Desktop and Temp, and (as admin) programs that ran recently (Prefetch).
 
-  It only reads; it never changes or deletes anything. A flag is a hint for a human
+  It only reads and never deletes anything. The one thing it can change, and only on a click:
+  "Turn on" in the Services section switches a Windows service that is off back on. A flag is a hint for a human
   to look at, not proof - legit mods can contain some of the same words.
 
   Start:    powershell -ExecutionPolicy Bypass -File .\CheatScanner.ps1
@@ -27,10 +28,32 @@ param(
     [switch]$CliInject,
     [switch]$CliAll,
     [switch]$NoOpen,
+    [string]$EnableService,   # used by the "Turn on" button when the tool itself does not run as administrator
     [int]$Port = 0
 )
 
 $ErrorActionPreference = 'Stop'
+
+# The trace services and their normal Windows start type. "Turn on" never touches any other service.
+$Script:SvcStart = [ordered]@{ SysMain = 'auto'; PcaSvc = 'delayed-auto'; DPS = 'auto'; EventLog = 'auto'; Schedule = 'auto'; DusmSvc = 'auto'; Appinfo = 'demand'; CDPSvc = 'delayed-auto'; Bam = 'system' }
+# Needs administrator. A disabled service gets its normal start type back, then it is started.
+function Enable-TraceService([string[]]$Names) {
+    $sc = "$env:SystemRoot\System32\sc.exe"
+    foreach ($n in $Names) {
+        if (-not $Script:SvcStart.Contains($n)) { continue }
+        $type = $Script:SvcStart[$n]
+        if ((Get-SvcStartValue $n) -eq 4) {
+            & $sc config $n start= $type | Out-Null
+            # Windows does not let anyone change Task Scheduler this way, only through the registry (counts after a restart)
+            if ($LASTEXITCODE -ne 0) { try { Set-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$n" -Name Start -Value $(switch ($type) { 'system' { 1 } 'demand' { 3 } default { 2 } }) -Type DWord } catch { } }
+        }
+        & $sc start $n | Out-Null
+    }
+}
+# 1 = system, 2 = automatic, 3 = manual, 4 = disabled
+function Get-SvcStartValue([string]$Name) { (Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$Name" -ErrorAction SilentlyContinue).Start }
+if ($EnableService) { Enable-TraceService ($EnableService -split ','); exit }
+
 Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem
 
 # =====================================================================
@@ -1868,6 +1891,37 @@ function Get-GoneLevel([string]$p) {
     if ((($p -split '\\')[-1]) -match '(?i)setup|install|webinst|update|uninst|bootstrap|vc_?redist|dotnet|_is\d') { 'INFO' } else { 'WARNING' }
 }
 
+# The "Turn on" button. Afterwards Windows is asked what really happened, so the answer is never just assumed.
+$Script:SvcSwitched = @{}
+function Get-TraceServiceState([string]$Name) {
+    $class = if ($Name -eq 'Bam') { 'Win32_SystemDriver' } else { 'Win32_Service' }
+    Get-CimInstance $class -Filter "Name='$Name'"
+}
+function Start-TraceService([string[]]$Names) {
+    $was = [ordered]@{}
+    foreach ($n in @($Script:SvcStart.Keys | Where-Object { $_ -in $Names })) {
+        $s = Get-TraceServiceState $n
+        if ($s -and ($s.State -ne 'Running' -or $s.StartMode -eq 'Disabled' -or (Get-SvcStartValue $n) -eq 4)) { $was[$n] = @{ State = $s.State; StartMode = $s.StartMode } }
+    }
+    if (-not $was.Count) { return @{ error = 'Nothing to turn on.' } }
+    if (Test-IsAdmin) { Enable-TraceService @($was.Keys) }
+    else {
+        try {
+            $p = Start-Process "$PSHOME\powershell.exe" -Verb RunAs -WindowStyle Hidden -PassThru -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$PSCommandPath`"", '-EnableService', (@($was.Keys) -join ',')
+            [void]$p.WaitForExit(30000)
+        } catch { return @{ error = 'Nothing was changed, Windows did not give administrator rights: ' + $_.Exception.Message } }
+    }
+    $end = (Get-Date).AddSeconds(8)
+    while ((Get-Date) -lt $end -and @($was.Keys | Where-Object { (Get-TraceServiceState $_).State -eq 'Start Pending' }).Count) { Start-Sleep -Milliseconds 300 }
+    $res = foreach ($n in $was.Keys) {
+        $runs = (Get-TraceServiceState $n).State -eq 'Running'; $enabled = (Get-SvcStartValue $n) -ne 4
+        $result = if ($runs -and $enabled) { 'on' } elseif ($enabled -and ($was[$n].StartMode -eq 'Disabled' -or $Script:SvcSwitched[$n])) { 'restart' } else { 'failed' }
+        if ($result -ne 'failed' -and -not $Script:SvcSwitched[$n]) { $Script:SvcSwitched[$n] = @{ When = Get-Date; Was = $was[$n] } }
+        @{ Svc = $n; Result = $result }
+    }
+    return @{ results = @($res) }
+}
+
 # Services and drivers that record which programs ran: one status row per service
 # (state, start type, when it started) plus findings when one is off or was restarted.
 function Test-Services {
@@ -1910,7 +1964,12 @@ function Test-Services {
             elseif ($s.State -eq 'Running') { $note = 'start time unknown' }
 
             $rowLvl = 'CLEAN'
-            if ($s.StartMode -eq 'Disabled') { $rowLvl = $lvl; & $add $lvl 'Services' "$($s.DisplayName) is DISABLED. $why." }
+            if ($sw = $Script:SvcSwitched[$name]) {
+                # switched on with the button: the finding has to stay, and the new start time is not the player's doing
+                & $add $lvl 'Services' ('{0} was OFF ({1} / {2}) when it was checked and was switched on with Aeris at {3}. {4}.' -f $s.DisplayName, $sw.Was.State, $sw.Was.StartMode, $sw.When.ToString($fmt), $why)
+                if ($s.State -ne 'Running') { $rowLvl = 'INFO' }
+            }
+            elseif ($s.StartMode -eq 'Disabled') { $rowLvl = $lvl; & $add $lvl 'Services' "$($s.DisplayName) is DISABLED. $why." }
             elseif ($s.State -ne 'Running') {
                 $rowLvl = if ($onDemand -or ($name -eq 'DPS' -and $s.StartMode -eq 'Manual')) { 'INFO' } else { $lvl }
                 & $add $rowLvl 'Services' "$($s.DisplayName) is not running (start: $($s.StartMode)). $why."
@@ -1928,8 +1987,9 @@ function Test-Services {
             & $add 'WARNING' 'Services' 'BAM driver (Background Activity Moderator, logs every started program) not found.'
         } else {
             $bad = $bam.StartMode -eq 'Disabled' -or $bam.State -ne 'Running'
+            if ($sw = $Script:SvcSwitched['Bam']) { & $add 'FLAGGED' 'Services' ('BAM driver (logs every started program) was OFF ({0} / {1}) when it was checked and was switched on with Aeris at {2}. It is only switched off to hide traces.' -f $sw.Was.State, $sw.Was.StartMode, $sw.When.ToString($fmt)) }
             & $row $(if ($bad) { 'FLAGGED' } else { 'CLEAN' }) 'Bam' $bam.DisplayName $bam.State $bam.StartMode $null 'driver, no start time'
-            if ($bad) { & $add 'FLAGGED' 'Services' "BAM driver (logs every started program) is $($bam.State) / $($bam.StartMode). It is only switched off to hide traces." }
+            if ($bad -and -not $Script:SvcSwitched['Bam']) { & $add 'FLAGGED' 'Services' "BAM driver (logs every started program) is $($bam.State) / $($bam.StartMode). It is only switched off to hide traces." }
         }
     } catch { & $add 'INFO' 'Services' ('Could not check the BAM driver: ' + $_.Exception.Message) }
     $out
@@ -2098,7 +2158,7 @@ function Test-Bypass {
         foreach ($e in @(Get-WinEvent -FilterHashtable @{ LogName = 'System'; Id = 7040; StartTime = $now.AddDays(-14) } -ErrorAction SilentlyContinue)) {
             $p = @($e.Properties | ForEach-Object { [string]$_.Value })
             if ($p.Count -ge 4 -and $p[3] -match "^($watch)$") {
-                if ($p[2] -match '^auto|automat') { continue }   # switched on again: harmless
+                if ($p[2] -match '^auto|automat' -or ($p[1] -match 'disabl|deaktiv' -and $p[2] -notmatch 'disabl|deaktiv')) { continue }   # switched on again: harmless
                 $fresh = $e.TimeCreated -gt $now.AddDays(-1)
                 $l = if ($p[2] -match 'disabl|deaktiv') { if ($fresh) { 'FLAGGED' } else { 'WARNING' } } elseif ($fresh) { 'WARNING' } else { 'INFO' }
                 & $add $l 'Event logs' ('{0}: start type changed from "{1}" to "{2}" at {3} ({4}).' -f $p[0], $p[1], $p[2], $e.TimeCreated.ToString($fmt), (& $ago $e.TimeCreated))
@@ -3657,6 +3717,7 @@ function Invoke-Api([string]$Method, [string]$Path, [string]$Body) {
         '/api/proc' { return @(Test-JavaProcess ([int]$q.pid) ([bool]$q.deep)) }
         '/api/system' { return @(Test-System) }
         '/api/services' { return @(Test-Services) }
+        '/api/services/on' { if ($Method -ne 'POST') { return @{ error = 'unknown' } }; return Start-TraceService ([string[]]@($q.names)) }
         '/api/deep' { return @(Test-DeepAll) }
         '/api/accounts' { return @(Get-Accounts) }
         '/api/activity' { return Get-Activity }
