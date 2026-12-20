@@ -49,6 +49,10 @@ Run PowerShell **as administrator** for full results (DLLs of the game, game mem
 - DLLs inside the game: names of cheats/injectors, DLLs from Temp/Downloads/Desktop, unsigned DLLs. Minecraft's own natives and overlays (Discord, NVIDIA, OBS, Windhawk …) are ignored.
 - Optional deep memory scan for client strings (up to 1.5 GB / 60 s).
 
+**Fewer false alarms**
+- OneClient (Polyfrost) is a known launcher when its path and signature fit; its mods, logs and accounts are checked like those of the other launchers.
+- DLLs in the game are compared by content with the jars they come from: libraries of official mods are normal, everything else stays flagged.
+
 **Deep check** (section 8, part of "Scan everything")
 - Running game: programs that can write into it, unsigned JNI libraries, game functions that jump into another program or into memory without a file, and DLLs hidden in memory.
 - Windows: cheat names in Amcache (admin; read from a temporary copy that is deleted again), unsigned files run as administrator, scheduled tasks that run scripts, PowerShell commands that download and run code.

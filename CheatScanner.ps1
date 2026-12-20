@@ -173,6 +173,7 @@ using System.Text.RegularExpressions;
 
 public class JarScanResult {
     public HashSet<string> Clients = new HashSet<string>();
+    public HashSet<string> ClientPaths = new HashSet<string>();   // names found in file / package names, not only as text
     public HashSet<string> Modules = new HashSet<string>();
     public HashSet<string> Inject = new HashSet<string>();
     public HashSet<string> Obf = new HashSet<string>();
@@ -363,6 +364,7 @@ public static class JarScanner {
             string leaf = e.FullName.Substring(e.FullName.LastIndexOf('/') + 1);
             bool hit = n.Clients.Count > 0 || n.Layout != null || n.ModuleClasses.Count > 0 || n.Obf.Count > 0 || n.Homoglyphs >= 3 || n.BlankNames >= 3;
             foreach (var x in n.Clients) r.Clients.Add(x);
+            foreach (var x in n.ClientPaths) r.ClientPaths.Add(x);
             foreach (var x in n.Obf) r.Obf.Add(x);
             foreach (var x in n.Modules) r.Modules.Add(x);
             if (r.Layout == null && n.Layout != null) r.Layout = leaf + "!/" + n.Layout;
@@ -427,6 +429,7 @@ public static class JarScanner {
                 foreach (var e in zip.Entries) {
                     string full = e.FullName;
                     Add(rc, full, r.Clients);
+                    Add(rc, full, r.ClientPaths);
                     Add(ro, full, r.Obf);
                     if (r.Layout == null && Layout.IsMatch(full)) r.Layout = full;
                     if (full.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) {
@@ -666,7 +669,19 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null, $Mojang = $null) {
         $idTxt =if ($r.ModId) { ' (mod id "{0}"{1})' -f $r.ModId, $(if ($r.ModName -and $r.ModName -ne $r.ModId) { ", name `"$($r.ModName)`"" } else { '' }) } else { '' }
         if ($Mr) {
             $verified = $true
-            if ($score -lt 70) { $score = 0 }   # an official file only stays flagged with hard cheat evidence
+            # an official file only stays flagged with hard cheat evidence; a client's name as plain text is a compatibility check
+            $hard = $r.ClientPaths.Count -or $r.Layout -or $r.ModuleClasses.Count -or $r.Obf.Count -or $r.Homoglyphs -ge 3 -or $r.BlankNames -ge 3 -or $r.ClickInvokers.Count
+            if (-not $hard -and $r.Clients.Count) {
+                $score -= 100
+                [void]$reasons.RemoveAll([Predicate[string]] { param($x) $x -like 'Known cheat client:*' })
+                $reasons.Add(('Only mentions the name {0} as text (for example to check if that mod is installed); none of its code is inside.' -f (($r.Clients | Sort-Object) -join ', ')))
+            }
+            if (-not $hard -and $score -ge 70 -and $agentHits.Count) {
+                $score = 40
+                [void]$reasons.RemoveAll([Predicate[string]] { param($x) $x -like 'Pretends to be a mod*' })
+                $reasons.Add('Official mod, not a known cheat - but it can change code or mods while the game runs. Ask what it is used for.')
+            }
+            if ($score -lt 70 -and -not ($score -eq 40 -and $r.AgentClass)) { $score = 0 }
             $reasons.Insert(0, ('VERIFIED: official Modrinth file of {0} {1}.' -f $Mr.Title, $Mr.Version))
         } elseif ($Script:ModrinthOnline) {
             $id = ([string]$r.ModId).ToLowerInvariant()
@@ -755,6 +770,15 @@ function Test-ModJar([string]$Path, $Scan, $Mr = $null, $Mojang = $null) {
     return [pscustomobject]@{ Name = $name; Path = $Path; Verdict = $verdict; Score = $score; Reasons = @($reasons); Verified = $verified; ModId = $r.ModId; Changed = $(try { (Get-Item -LiteralPath $Path -Force).LastWriteTime.ToString('yyyy-MM-dd HH:mm') } catch { '' }) }
 }
 
+# which of these jars are byte-for-byte official Modrinth files?
+function Get-OfficialJars([string[]]$Paths) {
+    $ok = @{}; $sha = @{}
+    foreach ($p in $Paths) { try { $sha[$p] = (Get-FileHash -LiteralPath $p -Algorithm SHA1 -ErrorAction Stop).Hash.ToLowerInvariant() } catch { } }
+    $mr = Get-ModrinthInfo @($sha.Values)
+    foreach ($p in $sha.Keys) { if ($mr[$sha[$p]]) { $ok[$p] = $true } }
+    return $ok
+}
+
 function Get-ModResults([string]$Folder) {
     $files = Get-ChildItem -LiteralPath $Folder -File -Recurse -ErrorAction SilentlyContinue |
         Where-Object { $_.Extension -in '.jar', '.zip', '.disabled' -or $_.Name -match '\.jar\.' }
@@ -791,6 +815,8 @@ function Get-MojangInfo([string]$JarPath) {
         $id = Split-Path (Split-Path $JarPath) -Leaf
         $json = Join-Path (Split-Path $JarPath) "$id.json"
         if (Test-Path -LiteralPath $json) { $j = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json; if ($j.jar) { $id = $j.jar } elseif ($j.inheritsFrom) { $id = $j.inheritsFrom } elseif ($j.id) { $id = $j.id } }
+        # OneClient names the folder <minecraft>-<loader version>; the jar itself still has to match Mojang's hash
+        if ($JarPath -match '(?i)\\Polyfrost\\OneClient\\metadata\\versions\\' -and $id -match '^(\d+(?:\.\d+)+)-[\d.]+$') { $id = $Matches[1] }
         if ($null -eq $Script:MojangManifest) {
             $Script:MojangManifest = try { Invoke-RestMethod 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json' -TimeoutSec 15 -UserAgent 'aeris-ss-tool/1.0' } catch { $false }
         }
@@ -810,7 +836,7 @@ function Find-ModFolders {
         "$env:APPDATA\.minecraft", "$env:USERPROFILE\.lunarclient", "$env:APPDATA\.feather", "$env:USERPROFILE\curseforge\minecraft\Instances",
         "$env:APPDATA\ModrinthApp\profiles", "$env:APPDATA\com.modrinth.theseus\profiles", "$env:APPDATA\PrismLauncher\instances",
         "$env:APPDATA\.tlauncher", "$env:APPDATA\.technic\modpacks", "$env:APPDATA\.minecraft\.labymod", "$env:APPDATA\badlion client",
-        "$env:USERPROFILE\.weave", "$env:APPDATA\MultiMC\instances"
+        "$env:USERPROFILE\.weave", "$env:APPDATA\MultiMC\instances", "$env:APPDATA\Polyfrost\OneClient"
     )
     $found = New-Object System.Collections.Generic.List[object]
     function Walk($dir, $depth) {
@@ -853,9 +879,90 @@ function Get-JavaProcesses {
     @(Get-CimInstance Win32_Process -Filter "Name='javaw.exe' OR Name='java.exe'" |
         ForEach-Object {
             $c = [string]$_.CommandLine
-            $client = @('lunar', 'badlion', 'feather', 'labymod', 'fabric', 'forge', 'quilt', 'neoforge', 'optifine') | Where-Object { $c -match $_ } | Select-Object -First 3
+            $client = @('oneclient', 'lunar', 'badlion', 'feather', 'labymod', 'fabric', 'forge', 'quilt', 'neoforge', 'optifine') | Where-Object { $c -match $_ } | Select-Object -First 3
             [pscustomobject]@{ Id = $_.ProcessId; Name = $_.Name; CommandLine = $c; Path = $_.ExecutablePath; Client = ($client -join ', ') }
         })
+}
+
+# Which jar did a DLL in the game come from? Compared by content (SHA-1), so a renamed or swapped DLL is not trusted.
+if (-not ('JarOrigin' -as [type])) {
+    Add-Type -ReferencedAssemblies ([IO.Compression.ZipArchive].Assembly.Location), ([IO.Compression.ZipFile].Assembly.Location) -TypeDefinition @'
+using System; using System.Collections.Generic; using System.IO; using System.IO.Compression; using System.Text; using System.Threading.Tasks;
+public class JarOrigin {
+    public Dictionary<string, List<string>> Owners = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
+    public List<string> AgentJars = new List<string>();
+    Dictionary<string, List<string>> want = new Dictionary<string, List<string>>(); HashSet<long> sizes = new HashSet<long>();
+    static string Sha(byte[] b) { using (var h = System.Security.Cryptography.SHA1.Create()) return BitConverter.ToString(h.ComputeHash(b)); }
+    static byte[] Bytes(ZipArchiveEntry e) { using (var s = e.Open()) using (var m = new MemoryStream()) { s.CopyTo(m); return m.ToArray(); } }
+    static byte[] ReadShared(string p) { using (var f = new FileStream(p, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) using (var m = new MemoryStream()) { f.CopyTo(m); return m.ToArray(); } }
+    void Zip(Stream s, string jar, int depth, ref bool agent) {
+        using (var z = new ZipArchive(s, ZipArchiveMode.Read)) foreach (var e in z.Entries) {
+            if (e.Length == 0 || e.Length > 256L * 1024 * 1024) continue;
+            if (sizes.Contains(e.Length)) {
+                List<string> hit;
+                if (want.TryGetValue(Sha(Bytes(e)), out hit)) lock (Owners) foreach (var d in hit) { if (!Owners.ContainsKey(d)) Owners[d] = new List<string>(); if (!Owners[d].Contains(jar)) Owners[d].Add(jar); }
+            }
+            if (!agent && e.FullName.EndsWith(".class") && e.Length < 1024 * 1024) {
+                string t = Encoding.GetEncoding(28591).GetString(Bytes(e));
+                if (t.IndexOf("loadAgent", StringComparison.Ordinal) >= 0 || t.IndexOf("Launcher-Agent", StringComparison.Ordinal) >= 0) agent = true;
+            }
+            if (depth < 3 && e.FullName.EndsWith(".jar", StringComparison.OrdinalIgnoreCase)) { try { Zip(new MemoryStream(Bytes(e)), jar, depth + 1, ref agent); } catch (InvalidDataException) { } }
+        }
+    }
+    public JarOrigin(string[] jars, string[] dlls) {
+        foreach (var d in dlls) { try { var b = ReadShared(d); sizes.Add(b.Length); var h = Sha(b); if (!want.ContainsKey(h)) want[h] = new List<string>(); want[h].Add(d); } catch { } }
+        Parallel.ForEach(jars, new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Math.Min(4, Environment.ProcessorCount / 2)) }, j => {
+            try { bool agent = false; using (var f = new FileStream(j, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete)) Zip(f, j, 0, ref agent); if (agent) lock (AgentJars) AgentJars.Add(j); } catch { }
+        });
+    }
+}
+'@
+}
+# value of a start option, also when the whole option is quoted ("-Dx=C:\a b")
+function Get-ArgPath([string]$Cmd, [string]$Rx) {
+    $m = [regex]::Match($Cmd, "(?i)`"$Rx([^`"]+)`"|$Rx(?:`"([^`"]+)`"|([^\s`"]+))")
+    if ($m.Success) { ($m.Groups[1].Value + $m.Groups[2].Value + $m.Groups[3].Value) }
+}
+$Script:OriginCache = @{}
+$Script:OneClientMods = '(?i)\\AppData\\Roaming\\Polyfrost\\OneClient\\(clusters\\[^\\]+|metadata\\packages)\\mods\\'
+function Get-GameOrigin($Game) {
+    $key = '{0}|{1}' -f $Game.ProcessId, $Game.CreationDate
+    if ($Script:OriginCache.ContainsKey($key)) { return $Script:OriginCache[$key] }
+    $res = @{ Dlls = @{}; AgentMods = @() }
+    try {
+        $cmd = [string]$Game.CommandLine
+        $cp = @((Get-ArgPath $cmd '\s-(?:cp|classpath)\s+') -split ';' | Where-Object { $_ -match '(?i)\.jar$' -and (Test-Path -LiteralPath $_) })
+        $gd = Get-ArgPath $cmd '--gameDir\s+'
+        $dirs = @((Get-ArgPath $cmd '-Dfabric\.modsFolder='), $(if ($gd) { Join-Path $gd 'mods' })) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        $jars = @($dirs | ForEach-Object { Get-ChildItem -LiteralPath $_ -Filter *.jar -File -Recurse -ErrorAction SilentlyContinue } | ForEach-Object FullName)
+        $javaDir = if ($Game.ExecutablePath) { Split-Path (Split-Path $Game.ExecutablePath) } else { '?' }
+        $dlls = @((Get-Process -Id $Game.ProcessId).Modules | ForEach-Object FileName | Where-Object { $_ -and -not $_.StartsWith($env:WINDIR, 'OrdinalIgnoreCase') -and -not $_.StartsWith($javaDir, 'OrdinalIgnoreCase') })
+        $o = New-Object JarOrigin ([string[]]@($cp + $jars | Select-Object -Unique)), ([string[]]$dlls)
+        $sha = @{}
+        foreach ($j in @($o.Owners.Values | ForEach-Object { $_ }) + @($o.AgentJars) | Select-Object -Unique) { if ($j -notin $cp) { $sha[$j] = (Get-FileHash -LiteralPath $j -Algorithm SHA1).Hash.ToLowerInvariant() } }
+        $mr = Get-ModrinthInfo @($sha.Values)
+        foreach ($d in $o.Owners.Keys) {
+            # a jar that is official wins, so a copy in another mod does not matter: the bytes are the same
+            $best = $null
+            foreach ($j in $o.Owners[$d]) {
+                $m = if ($sha[$j]) { $mr[$sha[$j]] } else { $null }
+                if ($m) { $best = @{ Trusted = $true; Text = ('the official mod {0} {1} (same file as inside its jar)' -f $m.Title, $m.Version) }; break }
+                if ($j -in $cp -and $j -match '(?i)\\libraries\\') { $best = @{ Trusted = $true; Text = ('the Minecraft library ' + [IO.Path]::GetFileName($j)) }; break }
+                $best = @{ Trusted = $false; Text = ('{0}, which is not an official Modrinth file - check this jar' -f [IO.Path]::GetFileName($j)) }
+            }
+            $res.Dlls[$d] = $best
+        }
+        $res.AgentMods = @($o.AgentJars | Where-Object { $sha[$_] -and $mr[$sha[$_]] } | ForEach-Object { $mr[$sha[$_]].Title } | Sort-Object -Unique)
+    } catch { }
+    $Script:OriginCache[$key] = $res
+    return $res
+}
+# official mods that load a Java agent themselves, but only when it was loaded before the game window (cheats are injected later)
+function Get-EarlyAgentMods($Game, [string[]]$Modules) {
+    $at = [array]::IndexOf($Modules, 'instrument.dll'); $win = -1
+    for ($i = 0; $i -lt $Modules.Count; $i++) { if ($Modules[$i] -match '^(glfw|lwjgl)') { $win = $i; break } }
+    if ($win -lt 0 -or $at -gt $win) { return }
+    (Get-GameOrigin $Game).AgentMods
 }
 
 function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
@@ -872,6 +979,7 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
     $parent = Get-CimInstance Win32_Process -Filter "ProcessId=$($cim.ParentProcessId)"
     if (-not $parent -or $parent.CreationDate -gt $cim.CreationDate) { & $add 'INFO' 'Started by: the launcher is already closed.' }
     elseif ($parent.Name -match '(?i)lunar|minecraft|badlion|feather|labymod|prism|multimc|polymc|curseforge|overwolf|modrinth|theseus|tlauncher|technic|atlauncher|gdlauncher|sklauncher|^javaw?\.exe$') { & $add 'INFO' ('Started by: ' + $parent.Name) }
+    elseif ($parent.Name -match '(?i)^oneclient' -and $parent.ExecutablePath -match '(?i)\\OneClient\\[^\\]+$' -and (Get-SignState $parent.ExecutablePath) -eq 'Valid') { & $add 'INFO' ('Started by: ' + $parent.Name + ' (OneClient launcher by Polyfrost, valid signature)') }
     else { & $add 'WARNING' ('Minecraft was started by {0} ({1}), not by a launcher. Cheat loaders start the game themselves.' -f $parent.Name, $parent.ExecutablePath) }
     $agents = @([regex]::Matches($cmd, '-javaagent:("[^"]+"|\S+)') | ForEach-Object { $_.Groups[1].Value.Trim('"') -replace '=.*$', '' })
     foreach ($a in $agents) {
@@ -917,6 +1025,14 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
             foreach ($r in $items) { if ($r.Verdict -ne 'CLEAN') { & $add 'FLAGGED' ('  {0} is {1}: {2}' -f $r.Name, $r.Verdict, (($r.Reasons | Select-Object -First 2) -join ' / ')) } }
         }
     }
+    $mf = Get-ArgPath $cmd '-Dfabric\.modsFolder='
+    if ($mf) {
+        if ($mf -match '(?i)\\AppData\\Roaming\\Polyfrost\\OneClient\\clusters\\[^\\]+\\mods\\?$') { & $add 'INFO' "OneClient mods folder: $mf" }
+        else {
+            & $add 'WARNING' "Fabric loads its mods from another folder: $mf"
+            if (Test-Path -LiteralPath $mf) { foreach ($r in @(Get-ModResults $mf)) { if ($r.Verdict -ne 'CLEAN') { & $add 'FLAGGED' ('  {0} is {1}: {2}' -f $r.Name, $r.Verdict, (($r.Reasons | Select-Object -First 2) -join ' / ')) } } }
+        }
+    }
     if ($cmd -match 'EnableDynamicAgentLoading|-XX:\+StartAttachListener') { & $add 'WARNING' 'Dynamic agent loading / attach listener enabled.' }
     foreach ($h in (Find-Hits $cmd $Script:Clients)) { & $add 'FLAGGED' "Cheat client in the start command: $h" }
     foreach ($m in [regex]::Matches($cmd, '(?i)--gameDir\s+("[^"]+"|\S+)')) { & $add 'INFO' ('Game folder: ' + $m.Groups[1].Value.Trim('"')) }
@@ -925,7 +1041,7 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
         $hit = Find-Hits $v $Script:Clients
         if ($hit.Count) { & $add 'FLAGGED' "Started version is a cheat client: $v" } else { & $add 'INFO' "Version: $v" }
     }
-    $launcher = @('lunar', 'badlion', 'feather', 'labymod', 'fabric', 'forge', 'quilt', 'neoforge') | Where-Object { $cmd -match $_ } | Select-Object -First 3
+    $launcher = @('oneclient', 'lunar', 'badlion', 'feather', 'labymod', 'fabric', 'forge', 'quilt', 'neoforge') | Where-Object { $cmd -match $_ } | Select-Object -First 3
     if ($launcher) { & $add 'INFO' ('Loader / client: ' + ($launcher -join ', ')) }
 
     # ---- loaded DLLs: injectors show up here
@@ -936,6 +1052,7 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
         $jdll = @($mods | ForEach-Object { [IO.Path]::GetFileName([string]$_.FileName).ToLowerInvariant() })
         if ('instrument.dll' -in $jdll) {
             if ($agents.Count) { & $add 'INFO' 'instrument.dll loaded (belongs to the -javaagent above).' }
+            elseif ($early = Get-EarlyAgentMods $cim $jdll) { & $add 'INFO' ('instrument.dll was loaded before the game window opened, and these official mods load such an agent themselves: {0}. An agent attached later cannot be told apart here - the deep memory scan looks for client names.' -f ($early -join ', ')) }
             else { & $add 'FLAGGED' 'A Java agent was ATTACHED while the game was running (instrument.dll is loaded but the game was started without -javaagent). This is how injection clients get in.' }
         }
         if ('jdwp.dll' -in $jdll) { & $add 'FLAGGED' 'Java debugger (jdwp.dll) is loaded in the game: another program can change its code.' }
@@ -961,6 +1078,8 @@ function Test-JavaProcess([int]$ProcId, [bool]$Deep) {
             }
             if ($nameHit.Count) {
                 & $add 'FLAGGED' "Suspicious DLL inside Minecraft: $p  (name matches: $($nameHit -join ', '))"
+            } elseif (($badPlace -or (-not $inWin -and -not $inJava -and $sig -ne 'Valid')) -and ($own = (Get-GameOrigin $cim).Dlls[$p])) {
+                & $add $(if ($own.Trusted) { 'INFO' } else { 'WARNING' }) ('DLL unpacked by {0}: {1}' -f $own.Text, $p)
             } elseif ($badPlace) {
                 & $add 'FLAGGED' "DLL loaded from a temp / download folder: $p  (typical for injectors)"
             } elseif (-not $inWin -and -not $inJava -and $sig -ne 'Valid') {
@@ -1283,7 +1402,7 @@ function Test-Injection {
     & $try 'Java runtime' {
         $roots = @("$env:ProgramFiles\Java", "$env:ProgramFiles\Eclipse Adoptium", "$env:ProgramFiles\Zulu", "$env:ProgramFiles\BellSoft", "$env:ProgramFiles\Amazon Corretto",
             "${env:ProgramFiles(x86)}\Java", "${env:ProgramFiles(x86)}\Minecraft Launcher\runtime", "$env:APPDATA\.minecraft\runtime", "$env:USERPROFILE\.lunarclient\jre",
-            "$env:APPDATA\.feather", "$env:LOCALAPPDATA\Packages\Microsoft.4297127D64EC6_8wekyb3d8bbwe\LocalCache\Local\runtime", "$env:APPDATA\.tlauncher", "$env:APPDATA\PrismLauncher\java", "$env:APPDATA\badlion client")
+            "$env:APPDATA\.feather", "$env:LOCALAPPDATA\Packages\Microsoft.4297127D64EC6_8wekyb3d8bbwe\LocalCache\Local\runtime", "$env:APPDATA\.tlauncher", "$env:APPDATA\PrismLauncher\java", "$env:APPDATA\badlion client", "$env:APPDATA\Polyfrost\OneClient\metadata\java")
         $roots += @(Get-ChildItem "$env:ProgramFiles\Microsoft" -Directory -Filter 'jdk-*' -ErrorAction SilentlyContinue | ForEach-Object FullName)
         if ($env:JAVA_HOME) { $roots += $env:JAVA_HOME }
         $exes = @(foreach ($r in $roots) { if ($r -and (Test-Path -LiteralPath $r)) { Get-ChildItem -LiteralPath $r -Filter javaw.exe -File -Recurse -Depth 6 -ErrorAction SilentlyContinue } })
@@ -1326,7 +1445,7 @@ function Test-Injection {
     # ---- 4. launcher settings: extra JVM arguments (agents, boot classpath)
     & $try 'Launcher' {
         $roots = "$env:APPDATA\.minecraft", "$env:USERPROFILE\.lunarclient", "$env:APPDATA\.feather", "$env:APPDATA\PrismLauncher", "$env:APPDATA\MultiMC", "$env:APPDATA\.tlauncher",
-                 "$env:APPDATA\badlion client", "$env:APPDATA\.technic", "$env:USERPROFILE\curseforge\minecraft\Install", "$env:APPDATA\com.modrinth.theseus", "$env:APPDATA\ModrinthApp", "$env:USERPROFILE\.weave"
+                 "$env:APPDATA\badlion client", "$env:APPDATA\.technic", "$env:USERPROFILE\curseforge\minecraft\Install", "$env:APPDATA\com.modrinth.theseus", "$env:APPDATA\ModrinthApp", "$env:USERPROFILE\.weave", "$env:APPDATA\Polyfrost\OneClient"
         $skip = '(?i)\\(logs?|mods|assets|libraries|versions|saves|resourcepacks|shaderpacks|cache|jre|runtime|offline|screenshots|natives|crash-reports|webcache|textures|licenses)\\'
         $n = 0; $hits = 0
         foreach ($r in $roots) {
@@ -1359,7 +1478,7 @@ function Test-Injection {
     & $try 'Versions' {
         $okMain = '^(net\.minecraft\.client\.main\.Main|net\.minecraft\.launchwrapper\.Launch|net\.fabricmc\.loader\.(impl\.)?launch\.knot\.KnotClient|org\.quiltmc\.loader\.impl\.launch\.knot\.KnotClient|cpw\.mods\.(modlauncher\.Launcher|bootstraplauncher\.BootstrapLauncher)|net\.minecraftforge\.bootstrap\.ForgeBootstrap|net\.neoforged\..+|net\.minecraft\.client\.Minecraft|net\.labymod\..+|com\.moonsworth\..+|optifine\..+|net\.ornithemc\..+|net\.legacyfabric\..+)$'
         $okTweak = '^(optifine\.OptiFine(Forge)?Tweaker|(net\.minecraftforge|cpw\.mods)\.fml\.common\.launcher\.FML(Server)?Tweaker|org\.spongepowered\.asm\.launch\.MixinTweaker|com\.mumfrey\.liteloader\.launch\.LiteLoaderTweaker|net\.labymod\..+|gg\.essential\..+)$'
-        $okHost = '(?i)(^|\.)(minecraft\.net|mojang\.com|fabricmc\.net|minecraftforge\.net|neoforged\.net|quiltmc\.org|maven\.org|apache\.org|optifine\.net|spongepowered\.org|labymod\.net|legacyfabric\.net|jitpack\.io|ornithemc\.net|essential\.gg|modmaven\.dev|modrinth\.com|github\.com|githubusercontent\.com)$'
+        $okHost = '(?i)(^|\.)(minecraft\.net|mojang\.com|fabricmc\.net|minecraftforge\.net|neoforged\.net|quiltmc\.org|maven\.org|apache\.org|optifine\.net|spongepowered\.org|labymod\.net|legacyfabric\.net|jitpack\.io|ornithemc\.net|essential\.gg|modmaven\.dev|modrinth\.com|github\.com|githubusercontent\.com|build\.lwjgl\.org|polyfrost\.org)$'
         $n = 0
         foreach ($fo in @(Find-ModFolders | Where-Object Kind -eq 'versions')) {
             foreach ($f in @(Get-ChildItem -LiteralPath $fo.Path -Filter *.json -File -Recurse -Depth 1 -ErrorAction SilentlyContinue)) {
@@ -1426,7 +1545,7 @@ function Test-Injection {
     # ---- Java programs: every Java program writes %TEMP%\hsperfdata_<user>\<pid> with its main class, class path and start
     #      options. A separate Java injector / loader shows up here (also one that crashed or was killed), and so does an attach.
     & $try 'Java programs' {
-        $mcRx = '(?i)net\.minecraft|minecraft|lunar|genesis|ichor|fabricmc|knot|quilt|launchwrapper|cpw\.mods|neoforge|badlion|feather|labymod|prismlauncher|multimc|modrinth|curseforge|tlauncher|optifine'
+        $mcRx = '(?i)net\.minecraft|minecraft|lunar|genesis|ichor|fabricmc|knot|quilt|launchwrapper|cpw\.mods|neoforge|badlion|feather|labymod|prismlauncher|multimc|modrinth|curseforge|tlauncher|optifine|oneclient'
         $okRx = '(?i)gradle|jetbrains|intellij|kotlin|maven|eclipse|netbeans|jshell|sun\.tools|languageserver|vscode|redhat|sonarlint|jenkins|paper|spigot|bungeecord|velocity|server\.jar'
         $redact = { param([string]$s) ($s -replace '(?i)(--(accessToken|uuid|xuid|clientId|session|username|userProperties)\s+)\S+', '$1***') }
         $lat = [Text.Encoding]::GetEncoding(28591)
@@ -2322,7 +2441,7 @@ function Test-Bypass {
     & $try 'Hidden files' {
         $known = '(?i)(^|\.)(modrinth\.com|curseforge\.com|forgecdn\.net|github\.com|githubusercontent\.com|optifine\.net|fabricmc\.net|minecraft\.net|mojang\.com|lunarclientcdn\.com|lunarclient\.com|feathermc\.com|labymod\.net|quiltmc\.org|neoforged\.net|minecraftforge\.net|planetminecraft\.com|google\.com|mediafire\.com)$'
         $okStreams = '^(:\$DATA|Zone\.Identifier|SmartScreen|ms-properties|com\.dropbox\..*|OECustomProperty|encryptable|AFP_AfpInfo|Afp_Resource)$'
-        $recent = 0
+        $recent = 0; $ocNew = New-Object System.Collections.Generic.List[object]
         foreach ($fo in (Find-ModFolders)) {
             foreach ($f in @(Get-ChildItem -LiteralPath $fo.Path -File -Recurse -Depth 3 -Force -ErrorAction SilentlyContinue)) {
                 $isJar = $f.Extension -in '.jar', '.zip', '.disabled' -or $f.Name -match '\.jar\.'
@@ -2352,11 +2471,18 @@ function Test-Bypass {
                         elseif ($hostName -and $hostName -notmatch $known) { & $add 'WARNING' 'Hidden files' ('{0} was downloaded from an unusual site: {1}' -f $f.Name, $hostName) }
                     }
                 }
-                if ($fo.Path -notmatch '(?i)\\\.lunarclient\\' -and $f.LastWriteTime -gt $now.AddHours(-2) -and $recent -lt 10) {
+                if ($f.LastWriteTime -gt $now.AddHours(-2) -and $f.FullName -match $Script:OneClientMods) { $ocNew.Add($f) }
+                elseif ($fo.Path -notmatch '(?i)\\\.lunarclient\\' -and $f.LastWriteTime -gt $now.AddHours(-2) -and $recent -lt 10) {
                     $recent++
                     & $add 'WARNING' 'Hidden files' ('{0} was changed {1}. Mods swapped right before a screenshare are suspicious.' -f $f.FullName, (& $ago $f.LastWriteTime))
                 }
             }
+        }
+        if ($ocNew.Count) {
+            # OneClient updates its mods when the game starts: official files are normal, anything else is not
+            $ok = Get-OfficialJars @($ocNew | ForEach-Object FullName)
+            foreach ($f in $ocNew) { if (-not $ok[$f.FullName]) { & $add 'WARNING' 'Hidden files' ('{0} was changed {1} and is not an official Modrinth file. Mods swapped right before a screenshare are suspicious.' -f $f.FullName, (& $ago $f.LastWriteTime)) } }
+            if ($ok.Count) { & $add 'INFO' 'Hidden files' ('OneClient: {0} official mod(s) were updated in the last 2 hours: {1}' -f $ok.Count, (@($ok.Keys | ForEach-Object { [IO.Path]::GetFileName($_) } | Sort-Object) -join ', ')) }
         }
     }
 
@@ -2406,7 +2532,7 @@ function Test-Bypass {
         $sigs = @($Script:Clients + $Script:StrongModules | ForEach-Object { [regex]::Escape($_) }) -join '|'
         $rx = New-Object Text.RegularExpressions.Regex ("(?i)\b($sigs)\b|-javaagent|-agentpath|picked up \w*java\w*_options", 'Compiled')
         # crash reports too: their stack trace names the classes that were running (also of a cheat that is deleted now)
-        $roots = "$env:APPDATA\.minecraft\logs", "$env:APPDATA\.minecraft\crash-reports", "$env:USERPROFILE\.lunarclient\logs", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs", "$env:APPDATA\PrismLauncher\logs", "$env:APPDATA\PrismLauncher\instances", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\ModrinthApp\profiles", "$env:APPDATA\badlion client\logs"
+        $roots = "$env:APPDATA\.minecraft\logs", "$env:APPDATA\.minecraft\crash-reports", "$env:USERPROFILE\.lunarclient\logs", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs", "$env:APPDATA\PrismLauncher\logs", "$env:APPDATA\PrismLauncher\instances", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\ModrinthApp\profiles", "$env:APPDATA\badlion client\logs", "$env:APPDATA\Polyfrost\OneClient\.minecraft\logs", "$env:APPDATA\Polyfrost\OneClient\clusters"
         # (-Include does not filter together with -LiteralPath, so the names are filtered here)
         $files = @(foreach ($r in $roots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.(log|txt)(\.gz)?$' -and $_.LastWriteTime -gt $now.AddDays(-14) -and $_.Length -lt 40MB } } })
         $hitFiles = 0
@@ -2489,7 +2615,7 @@ function Test-Bypass {
             }
         }
         # Fabric / Quilt (vanilla launcher, Prism, MultiMC, Modrinth, CurseForge): "Loading 85 mods:" list in every game log
-        $fabricRoots = "$env:APPDATA\.minecraft\logs", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs"
+        $fabricRoots = "$env:APPDATA\.minecraft\logs", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\.feather\logs", "$env:APPDATA\.tlauncher\logs", "$env:APPDATA\Polyfrost\OneClient\.minecraft\logs", "$env:APPDATA\Polyfrost\OneClient\clusters"
         $looseMods = @{}
         $gameLogs = @(foreach ($r in $fabricRoots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 4 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.log(\.gz)?$' -and $_.LastWriteTime -gt $since -and $_.Length -lt 40MB } } })
         foreach ($f in $gameLogs) {
@@ -2513,7 +2639,7 @@ function Test-Bypass {
             }
         }
         # crash reports list every mod that was loaded when the game crashed ("Fabric Mods:", two tabs = a mod, three = a jar inside it)
-        $crashRoots = "$env:APPDATA\.minecraft\crash-reports", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:USERPROFILE\curseforge\minecraft\Instances"
+        $crashRoots = "$env:APPDATA\.minecraft\crash-reports", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:USERPROFILE\curseforge\minecraft\Instances", "$env:APPDATA\Polyfrost\OneClient\.minecraft\crash-reports", "$env:APPDATA\Polyfrost\OneClient\clusters"
         $crashes = @(foreach ($r in $crashRoots) { if (Test-Path -LiteralPath $r) { Get-ChildItem -LiteralPath $r -Recurse -Depth 3 -File -Filter 'crash-*.txt' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $since } } })
         foreach ($f in $crashes) {
             $in = $false
@@ -2599,7 +2725,7 @@ function Test-Bypass {
     # ---- 15. mods folder that is really a link to another place (junction / symlink), or jar files that are links:
     #          the real files sit somewhere else, can be switched in a second and are not where the screensharer looks
     & $try 'Linked folders' {
-        $n = 0; $seen = @{}
+        $n = 0; $seen = @{}; $ocLinks = New-Object System.Collections.Generic.List[string]
         foreach ($fo in @(Find-ModFolders)) {
             $chain = @(); $p = $fo.Path
             for ($k = 0; $k -lt 4 -and $p; $k++) { $chain += $p; $p = Split-Path $p }   # the folder and the folders above it
@@ -2612,8 +2738,15 @@ function Test-Bypass {
             }
             foreach ($j in @(Get-ChildItem -LiteralPath $fo.Path -Recurse -Depth 2 -File -Force -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.jar' })) {
                 if ($j.Attributes -band [IO.FileAttributes]::ReparsePoint) { $n++; & $add 'FLAGGED' 'Linked folders' ('{0} is a {1} to {2} - the real jar lives somewhere else.' -f $j.FullName, $j.LinkType, (@($j.Target) -join ', ')) }
+                elseif ($j.LinkType -eq 'HardLink' -and $j.FullName -match $Script:OneClientMods) { $ocLinks.Add($j.FullName) }
                 elseif ($j.LinkType -eq 'HardLink') { $n++; & $add 'WARNING' 'Linked folders' ('{0} is a hard link: the same file also exists under another name / folder.' -f $j.FullName) }
             }
+        }
+        if ($ocLinks.Count) {
+            # OneClient links its mods from its own store, so the content decides
+            $ok = Get-OfficialJars @($ocLinks)
+            foreach ($p in $ocLinks) { if (-not $ok[$p]) { $n++; & $add 'WARNING' 'Linked folders' ('{0} is a hard link and not an official Modrinth file: the same file also exists under another name / folder.' -f $p) } }
+            if ($ok.Count) { & $add 'INFO' 'Linked folders' ('OneClient: {0} official mods are hard links to the launcher''s own store, normal for this launcher.' -f $ok.Count) }
         }
         if (-not $n) { & $add 'INFO' 'Linked folders' ('No mods / versions folder is a link ({0} folders checked).' -f $seen.Count) }
     }
@@ -2694,7 +2827,7 @@ function Test-Bypass {
             if (-not $hit -or $n -ge 20) { continue }
             $n++
             $state = if ($p -match '^[A-Za-z]:\\' -and -not (Test-Path -LiteralPath $p)) { ' - it is GONE now' } elseif ($p -match '^[A-Za-z]:\\') { ' - still there' } else { '' }
-            & $add $hit[0] 'Folder history' ('Explorer remembers that "{0}" was opened (matches ''{1}''){2}.' -f $p, $hit[1], $state)
+            & $add $(if ($hit[1] -in 'cheat', 'hack', 'bypass') { 'WARNING' } else { $hit[0] }) 'Folder history' ('Explorer remembers that "{0}" was opened (matches ''{1}''){2}.' -f $p, $hit[1], $state)
         }
         $installed = try { (Get-CimInstance Win32_OperatingSystem).InstallDate } catch { $null }
         if ($all.Count -lt 5 -and $installed -and $installed -lt $now.AddDays(-7)) {
@@ -2800,7 +2933,7 @@ function Test-Bypass {
                 if ($lvl -ne 'INFO') { & $add $lvl 'Crash logs' ('{0} ({1}) shows an unusual DLL in Java: {2}{3}' -f $from, $when.ToString($fmt), $dll, $(if (Test-Path -LiteralPath $dll) { '' } else { ' - file is GONE now' })) }
             } }
         # JVM crash logs land in the game folder (its working directory)
-        $dirs = @("$env:APPDATA\.minecraft", $env:USERPROFILE) + @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
+        $dirs = @("$env:APPDATA\.minecraft", "$env:APPDATA\Polyfrost\OneClient\.minecraft", $env:USERPROFILE) + @(Get-ChildItem -LiteralPath "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles" -Directory -ErrorAction SilentlyContinue | ForEach-Object FullName)
         foreach ($d in ($dirs | Select-Object -Unique)) {
             foreach ($f in @(Get-ChildItem -LiteralPath $d -Recurse -Depth 1 -File -Filter 'hs_err_pid*.log' -ErrorAction SilentlyContinue | Where-Object { $_.LastWriteTime -gt $now.AddDays(-30) })) {
                 $n++
@@ -3244,6 +3377,8 @@ function Test-GameMemory([int]$ProcId) {
             $f = $m.FileName
             if ($f.StartsWith($env:WINDIR, 'OrdinalIgnoreCase') -or ($javaDir -and $f.StartsWith($javaDir, 'OrdinalIgnoreCase')) -or $f -match $Script:OverlayRx) { continue }
             if ((Get-SignState $f) -eq 'Valid' -or -not [CsDeep]::HasJni($f)) { continue }
+            $own = (Get-GameOrigin $game).Dlls[$f]
+            if ($own) { New-Finding $(if ($own.Trusted) { 'INFO' } else { 'WARNING' }) 'JNI libraries' $(if ($own.Trusted) { 'Library from an official mod' } else { 'Unsigned JNI library from an unknown mod' }) 'Memory trace' 'In game' ('{0} in {1}: unpacked by {2}.' -f $f, $who, $own.Text); continue }
             $known = [IO.Path]::GetFileName($f) -match $Script:NativeRx
             New-Finding $(if ($known) { 'INFO' } else { 'WARNING' }) 'JNI libraries' $(if ($known) { 'Known game library without signature' } else { 'Unsigned JNI library loaded' }) 'Memory trace' 'In game' ('{0} in {1}: native code that talks to Java and is not signed.{2}' -f $f, $who, $(if ($known) { ' The name belongs to a normal Minecraft library.' } else { ' Mods can ship these; ask which mod it belongs to.' }))
         }
@@ -3287,6 +3422,8 @@ function Find-DownloadCommands([string[]]$Lines) {
     $get = '(?i)\b(irm|iwr|curl|wget|invoke-restmethod|invoke-webrequest|start-bitstransfer)\b|net\.webclient'
     foreach ($l in $Lines) {
         if (-not $l -or $l -match '(?i)devin23r/aeris') { continue }
+        # the official Spicetify installer, alone on the line
+        if ($l -match '(?i)^\s*(iwr|irm)(\s+-useb)?\s+["'']?https://raw\.githubusercontent\.com/spicetify/cli/(main|master)/install\.ps1["'']?\s*\|\s*iex\s*$') { continue }
         $why = if ($l -match $get -and $l -match '(?i)\|\s*(iex|invoke-expression)\b|\b(iex|invoke-expression)\b\s*[("$&]') { 'downloads code and runs it directly, nothing stays on disk' }
             elseif ($l -match '(?i)powershell.*\s-e(nc|ncodedcommand)?\s+[a-z0-9+/=]{40,}') { 'runs a hidden (encoded) command' }
             elseif ($l -match '(?i)reflection\.assembly\]::load\b') { 'loads a program from memory' }
@@ -3355,13 +3492,13 @@ function Get-Accounts {
     $files = @(
         @('Minecraft Launcher', "$env:APPDATA\.minecraft\launcher_accounts.json"), @('Minecraft Launcher', "$env:APPDATA\.minecraft\launcher_accounts_microsoft_store.json"),
         @('Lunar', "$env:USERPROFILE\.lunarclient\settings\game\accounts.json"), @('Feather', "$env:APPDATA\.feather\accounts.json"),
-        @('Prism', "$env:APPDATA\PrismLauncher\accounts.json"), @('MultiMC', "$env:APPDATA\MultiMC\accounts.json"), @('TLauncher', "$env:APPDATA\.minecraft\TlauncherProfiles.json"))
+        @('Prism', "$env:APPDATA\PrismLauncher\accounts.json"), @('MultiMC', "$env:APPDATA\MultiMC\accounts.json"), @('TLauncher', "$env:APPDATA\.minecraft\TlauncherProfiles.json"), @('OneClient', "$env:APPDATA\Polyfrost\OneClient\auth.json"))
     foreach ($f in $files) {
         if (-not (Test-Path -LiteralPath $f[1])) { continue }
         try { foreach ($a in @(Find-Profiles (Get-Content -LiteralPath $f[1] -Raw -Encoding UTF8 | ConvertFrom-Json))) { & $put $a.Name $a.Id $f[0] (Get-Item -LiteralPath $f[1]).LastWriteTime } } catch { }
     }
     # names the game logged in with, also accounts that were removed from the launcher
-    $logs = @(foreach ($d in "$env:APPDATA\.minecraft\logs", "$env:USERPROFILE\.lunarclient\logs", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\.feather\logs", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles") {
+    $logs = @(foreach ($d in "$env:APPDATA\.minecraft\logs", "$env:USERPROFILE\.lunarclient\logs", "$env:USERPROFILE\.lunarclient\profiles", "$env:APPDATA\.feather\logs", "$env:APPDATA\PrismLauncher\instances", "$env:APPDATA\ModrinthApp\profiles", "$env:APPDATA\Polyfrost\OneClient\.minecraft\logs", "$env:APPDATA\Polyfrost\OneClient\clusters") {
         if (Test-Path -LiteralPath $d) { Get-ChildItem -LiteralPath $d -Recurse -Depth 5 -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '(?i)\.log(\.gz)?$' -and $_.Length -lt 30MB } } }) | Sort-Object LastWriteTime -Descending | Select-Object -First 300
     foreach ($l in $logs) {
         $fs = $null; $rd = $null
